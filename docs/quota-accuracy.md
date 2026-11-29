@@ -247,6 +247,13 @@ copy that comes back without a newer token is a sign-in problem (401), and no
 `agy` on PATH, in Homebrew or in `~/.local/bin` is `unavailable`. One read spends
 at most one refresh, ahead of expiry or after a 401.
 
+`agy` saves a refreshed token to the login keychain before the file, and the disposable home has no keychain, so
+macOS showed "A keychain cannot be found to store 'antigravity'" on every refresh, every five minutes on the collector
+Mac. The home now gets its own empty keychain, made its default and then read-only together with its folder
+(`src/antigravity-keychain.ts`): the save fails at once with no dialog and the token stays in the file this collector
+reads. The user's own keychains are never listed, read or changed, and the folder is made writable again before the
+home is removed.
+
 The manager capacity refresher polls `--provider gemini` only on a Mac whose
 GateFox state holds a Gemini sign-in, the way it polls OpenRouter only where its
 config is.

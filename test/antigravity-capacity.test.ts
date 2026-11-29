@@ -2,7 +2,8 @@
 // These tests run the whole read against a local fake of Code Assist and a fake `agy`, and check the two properties
 // that matter: the gateway's sign-in file is never written, and the disposable home `agy` refreshes in is removed.
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { provisionStubKeychain, releaseStubKeychain, stubKeychainDirectory } from "../src/antigravity-keychain";
 import { join } from "node:path";
 import { currentGeminiCapacity, type GeminiReadFailure } from "../src/gemini-capacity";
 import { antigravityUserAgent } from "../src/antigravity-capacity";
@@ -53,7 +54,8 @@ function fakeAgy(refresh = true): { command: string; log: string } {
   const write = refresh
     ? `printf '%s' '${signIn(REFRESHED_ACCESS, "2099-01-01T00:00:00Z")}' > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"`
     : "true";
-  writeFileSync(command, `#!/bin/sh\necho "$HOME $1" >> '${log}'\n${write}\n`);
+  // Also records the stub keychain folder's mode, so a test can see the read-only keychain was there while agy ran.
+  writeFileSync(command, `#!/bin/sh\necho "$HOME $1" >> '${log}'\nstat -f '%Lp' "$HOME/Library/Keychains" >> '${log}.keychain' 2>/dev/null || echo none >> '${log}.keychain'\n${write}\n`);
   chmodSync(command, 0o755);
   return { command, log };
 }
@@ -186,6 +188,32 @@ describe("Antigravity weekly ledger", () => {
   });
 });
 
+describe("Antigravity stub keychain", () => {
+  test("is made, set as the home's default while writable, then made read-only, and can be released", () => {
+    const home = tempDir("stub-keychain-");
+    const calls: string[] = [];
+    const ok = provisionStubKeychain(home, { platform: "darwin", security: (runHome, args) => {
+      expect(runHome).toBe(home);
+      calls.push(args[0]!);
+      if (args[0] === "create-keychain") writeFileSync(args.at(-1)!, "stub", { mode: 0o600 });
+    } });
+    expect(ok).toBe(true);
+    expect(calls).toEqual(["create-keychain", "list-keychains", "default-keychain"]);
+    expect(statSync(stubKeychainDirectory(home)).mode & 0o777).toBe(0o500);
+    expect(statSync(join(stubKeychainDirectory(home), "login.keychain-db")).mode & 0o777).toBe(0o400);
+    releaseStubKeychain(home);
+    rmSync(home, { recursive: true, force: true });
+    expect(existsSync(home)).toBe(false);
+  });
+
+  test("off macOS or when security fails nothing throws and the folder stays removable", () => {
+    const home = tempDir("stub-keychain-fail-");
+    expect(provisionStubKeychain(home, { platform: "linux", security: () => { throw new Error("not on linux"); } })).toBe(false);
+    expect(provisionStubKeychain(home, { platform: "darwin", security: () => { throw new Error("denied"); } })).toBe(false);
+    expect(statSync(stubKeychainDirectory(home)).mode & 0o777).toBe(0o700);
+  });
+});
+
 describe("Antigravity sign-in", () => {
   test("is read with its own account label, ahead of an older Gemini CLI login", () => {
     const home = antigravityHome();
@@ -251,6 +279,8 @@ describe("Antigravity collect", () => {
     expect(argument).toBe("models");
     expect(scratch!.startsWith("/tmp/spendwatch-agy-")).toBe(true);
     expect(existsSync(scratch!)).toBe(false);
+    // On macOS agy ran beside a read-only stub keychain, so its keychain save failed without macOS's dialog.
+    if (process.platform === "darwin") expect(readFileSync(`${agy.log}.keychain`, "utf8").trim()).toBe("500");
     // The gateway's sign-in is untouched: Spendwatch never writes it.
     expect(readFileSync(tokenPath, "utf8")).toBe(before);
     expect(JSON.stringify(results)).not.toContain(REFRESHED_ACCESS);
