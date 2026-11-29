@@ -239,7 +239,7 @@ storage is unavailable, switching still works for the current page.
 
 `spendwatch limits` turns sanitized provider capacity JSON into a focused
 planning page with one compact account card per identity. The grid fits four
-columns on a typical wide screen and adapts to one column on a phone. Cards show provider, account, plan, capture time, the percent
+columns on a wide screen, then three, two, or one as the viewport narrows. On a phone, **Jump to account** moves focus to the selected card. It stays within reach while scrolling on taller screens. Cards show provider, account, plan, capture time, the percent
 left, a capacity bar, pace, and reset times. The label and the bar both show
 what is left: the bar is full at the start of a window and drains as the window
 is used, so a full bar means there is room to work. Below the bar, each window shows its pace and a

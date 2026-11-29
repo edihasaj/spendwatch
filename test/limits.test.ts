@@ -209,14 +209,14 @@ describe("Codex limits", () => {
     expect(html).toContain('href="spend.html"');
     expect(html).toContain('href="history.html">History</a>');
     expect(html.indexOf("Spend detail")).toBeLessThan(html.indexOf(">History</a>"));
-    expect(html).toContain("grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr))");
+    expect(html).toContain("grid-template-columns:repeat(4,minmax(0,1fr))");
     expect(html).toContain("@media(max-width:720px){.shell");
     expect(html).toContain("@media(max-width:480px){.topbar{grid-template-columns:1fr auto}");
     expect(html).toContain('<details class="menu">');
     expect(html).toContain('id="refresh" title="Refresh" aria-label="Refresh"');
     expect(html).toContain("min-height:44px");
-    expect(html).toContain('.limit-meta{color:var(--muted);font:10px/1.4 "Fragment Mono",monospace;justify-content:flex-end}');
-    expect(html).toContain('.pace{margin-top:3px;color:var(--secondary,#aab3ba);font:10px/1.4 "Fragment Mono",monospace}');
+    expect(html).toContain('.limit-meta{color:var(--muted);font:11px/1.4 "Fragment Mono",monospace;justify-content:flex-end}');
+    expect(html).toContain('.pace{margin-top:3px;color:var(--secondary,#aab3ba);font:11px/1.4 "Fragment Mono",monospace}');
     expect(html).toContain('class="pace-marker reserve" style="--pace-position:72%"');
     expect(html).toContain('class="pace-marker deficit" style="--pace-position:89%"');
     expect(html).toContain("--marker-color:var(--marker-good,#a8ffb9)");
@@ -239,7 +239,9 @@ describe("Codex limits", () => {
     expect(html).toContain("<h2>Codex Primary</h2><span class=\"account-email\">personal@example.com</span>");
     expect(html).toContain("<h2>Codex Secondary</h2><span class=\"account-email\">work@example.com</span>");
     expect(html.indexOf("Codex Primary")).toBeLessThan(html.indexOf("Codex Secondary"));
-    expect(html).toContain(".limits{display:grid;grid-template-columns:1fr");
+    expect(html).toContain(".limits{display:grid;grid-template-columns:minmax(0,1fr)");
+    expect(html).toContain('aria-label="Jump to account"');
+    expect(html).toContain('tabindex="-1" aria-label="Codex Primary"');
     expect(html).toContain("data-account-key=");
     expect(html).toContain("patchNode(card,nextCard)");
     expect(html).not.toContain('<section class="utilization">');
