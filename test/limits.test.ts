@@ -923,6 +923,19 @@ describe("Claude profiles name and order accounts", () => {
     ]);
   });
 
+  test("the first spare card starts a new grid row", () => {
+    const codex = (email: string, profile: string) => ({ account: email, provider: "codex", usage: { accountEmail: email, loginMethod: "pro",
+      profile, primary: { usedPercent: 1, windowMinutes: 300 }, secondary: null, tertiary: null, updatedAt: "2026-11-17T20:00:00Z" } });
+    const now = Date.parse("2026-11-17T20:01:00Z");
+    const html = renderLimitsHtml(normalizeCodexLimits([
+      codex("t@example.com", "tertiary"), claude("work@example.com", "tertiary"), codex("p@example.com", "primary"), claude("owner@example.com", "primary"),
+    ]), { generatedAt: now, nowMs: now });
+    const starts = [...html.matchAll(/<article class="account-card ([^"]+)" data-account-key="([^"]+)"/g)]
+      .filter((match) => match[1]!.includes("row-start")).map((match) => match[2]);
+    expect(starts).toEqual(["claude:work@example.com"]);
+    expect(html).toContain(".account-card.row-start{grid-column-start:1}");
+  });
+
   test("a newer snapshot without a profile keeps the profile another collector reported", () => {
     const older = claude("work@example.com", "tertiary");
     const newer = claude("work@example.com");

@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- Start the spare accounts (Claude Tertiary and Codex Tertiary) on a row of their own on the
+  Capacity page, so a four-column screen reads primaries and secondaries, then Gemini,
+  OpenRouter and Local Qwen, then the two spares.
+
 - Capacity monitor reports now distinguish a declined shared writer lock from a
   PostgreSQL statement lock failure. Both retain the existing reporting cadence.
   The managed contention tests can start their own disposable PostgreSQL fixture.

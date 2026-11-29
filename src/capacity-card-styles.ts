@@ -1,5 +1,6 @@
 export const CAPACITY_CARD_CSS = `
 .accounts{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));align-items:start;gap:10px;margin-top:16px}
+.account-card.row-start{grid-column-start:1}
 .account-card{min-width:0;display:flex;flex-direction:column;padding:12px;border:1px solid var(--line);border-top:2px solid color-mix(in srgb,var(--accent) 55%,var(--line));border-radius:10px;background:var(--card-fill,linear-gradient(145deg,#151a20,#0f1318));animation:enter .25s both;animation-delay:var(--delay)}
 .account-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
 .identity{min-width:0;flex:1}

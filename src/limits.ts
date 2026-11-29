@@ -677,11 +677,13 @@ function profileRank(profile: string | undefined): number {
 // A Claude or Codex account kept in a named profile past `secondary` (the team plans in `~/.claude-tertiary`
 // and `~/.codex-tertiary`) is a spare; its card goes after every other provider's, Claude's spares first and
 // then Codex's. Primary, secondary and unnamed accounts stay with their provider.
+function isSpare(account: CodexLimitAccount): boolean {
+  return (account.provider === "claude" || account.provider === "codex")
+    && account.profile !== undefined && profileRank(account.profile) >= 2;
+}
+
 function placement(account: CodexLimitAccount): number {
-  if ((account.provider === "claude" || account.provider === "codex")
-    && account.profile !== undefined && profileRank(account.profile) >= 2) {
-    return PROVIDER_ORDER.length + (account.provider === "codex" ? 1 : 0);
-  }
+  if (isSpare(account)) return PROVIDER_ORDER.length + (account.provider === "codex" ? 1 : 0);
   return PROVIDER_ORDER.indexOf(account.provider);
 }
 
@@ -938,7 +940,7 @@ function unreadableLimitBlock(
 }
 
 
-function accountCard(account: CodexLimitAccount, index: number, nowMs: number, plan?: AccountUtilizationPlan): string {
+function accountCard(account: CodexLimitAccount, index: number, nowMs: number, plan?: AccountUtilizationPlan, newRow = false): string {
   const accountKey = `${account.provider}:${account.email.toLowerCase()}`;
   const name = account.name ?? (account.provider === "qwen" ? "Local Qwen" : account.provider === "lokai" ? account.email : providerLabel(account.provider));
   const provider = providerLabel(account.provider);
@@ -946,7 +948,7 @@ function accountCard(account: CodexLimitAccount, index: number, nowMs: number, p
   const credits = creditLines(account, nowMs)
     .map((line) => `<span class="credits" title="${esc(line.title)}">${esc(line.text)}</span>`)
     .join("");
-  return `<article class="account-card provider-${account.provider}" data-account-key="${esc(accountKey)}" style="--delay:${index * 60}ms;--accent:${providerAccent(account.provider)}">
+  return `<article class="account-card provider-${account.provider}${newRow ? " row-start" : ""}" data-account-key="${esc(accountKey)}" style="--delay:${index * 60}ms;--accent:${providerAccent(account.provider)}">
     <header class="account-head">
       <div class="identity">${showProvider ? `<span class="provider-label">${provider}</span>` : ""}<h2>${esc(name)}</h2>${name === account.email ? "" : `<span class="account-email">${esc(account.email)}</span>`}</div>
       <div class="account-meta"><strong>${esc(account.plan)}</strong><span class="updated" data-captured="${esc(account.updatedAt ?? "")}" title="Provider capture time">${account.updatedAt ? "Captured recently" : "Capture time unavailable"}</span></div>
@@ -1015,7 +1017,10 @@ export function renderLimitsHtml(
   const nowMs = opts.nowMs ?? opts.generatedAt;
   const generated = new Date(opts.generatedAt).toISOString();
   const plans = new Map(buildUtilizationPlans(accounts, nowMs).map(plan => [`${plan.provider}:${plan.account.toLowerCase()}`, plan]));
-  const cards = accounts.map((account, index) => accountCard(account, index, nowMs, plans.get(`${account.provider}:${account.email.toLowerCase()}`))).join("");
+  // The spare accounts start a row of their own, so the grid reads primaries, then the rest, then the spares.
+  const firstSpare = accounts.findIndex(isSpare);
+  const cards = accounts.map((account, index) => accountCard(account, index, nowMs,
+    plans.get(`${account.provider}:${account.email.toLowerCase()}`), index > 0 && index === firstSpare)).join("");
   const spendHref = opts.spendHref ?? "spend.html";
   const historyHref = opts.historyHref ?? "history.html";
   const authenticationHtml = (opts.authentication ?? []).map((item) => {
