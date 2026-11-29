@@ -528,10 +528,23 @@ export function discoverClaudeProfiles(base = homedir(), readKeychain: KeychainR
       keychainService: useKeychain ? claudeKeychainService(home) : undefined,
     });
   }
-  return homes.flatMap((entry) => {
+  const profiles: ClaudeProfile[] = [];
+  const names = new Map<string, string>();
+  for (const entry of homes) {
     const profile = claudeProfileFrom(entry.home, entry.metadata, entry.keychainService, readKeychain);
-    return profile ? [profile] : [];
-  });
+    if (profile) profiles.push(profile);
+    const name = claudeProfileName(entry.home);
+    if (!name) continue;
+    // A locked named Keychain can hide its token while the default home still
+    // serves the same account. The profile's public metadata can still name it.
+    const email = profile?.identity.email
+      ?? stringField(readJson(entry.metadata)?.oauthAccount, "emailAddress");
+    if (email && !names.has(email.toLowerCase())) names.set(email.toLowerCase(), name);
+  }
+  for (const profile of profiles) {
+    profile.identity.profile ??= names.get(profile.identity.email.toLowerCase());
+  }
+  return profiles;
 }
 
 /** A read that failed, with enough detail to tell "sign in again" from "slow down". */

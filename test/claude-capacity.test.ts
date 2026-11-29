@@ -182,6 +182,23 @@ describe("Claude capacity", () => {
 });
 
 describe("named Claude Keychain discovery", () => {
+  test("a readable default login keeps the matching named profile when its Keychain is locked", () => {
+    const base = tempDir("spendwatch-claude-locked-");
+    const home = join(base, ".claude");
+    mkdirSync(home);
+    writeFileSync(join(home, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "test" } }));
+    const metadata = (emailAddress: string) => JSON.stringify({ oauthAccount: { emailAddress } });
+    writeFileSync(join(base, ".claude.json"), metadata("first@example.com"));
+    for (const [name, email] of [["primary", "FIRST@example.com"], ["secondary", "other@example.com"]]) {
+      const named = join(base, ".claude-" + name);
+      mkdirSync(named);
+      writeFileSync(join(named, ".claude.json"), metadata(email));
+    }
+    const profiles = discoverClaudeProfiles(base, () => undefined);
+    expect(profiles.map(p => [p.home, p.identity.email, p.identity.profile]))
+      .toEqual([[home, "first@example.com", "primary"]]);
+  });
+
   test("matches Claude Code's profile service names", () => {
     expect(claudeKeychainService()).toBe("Claude Code-credentials");
     expect(claudeKeychainService("/Users/example/.claude-secondary")).toBe("Claude Code-credentials-ffea7840");

@@ -121,6 +121,10 @@ spent, and says "Credits exhausted" without an amount when no figure was ever
 recorded. History tables do not store credit figures, so the first reading that omits
 a block can only keep what the store was already holding.
 
+When the default Claude home can read an account but its matching named home
+has a locked Keychain, the collector uses the named home's public account email
+to retain the card label. A named home alone supplies no quota reading.
+
 Named Claude profiles can keep their login in macOS Keychain rather than in
 `.credentials.json`. Discovery uses only the profile's exact service,
 `Claude Code-credentials-` followed by the first eight SHA-256 hex characters
