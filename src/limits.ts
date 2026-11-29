@@ -1057,7 +1057,7 @@ ${THEME_HEAD_HTML}
 
 ${CAPACITY_CARD_CSS}
 ${THEME_CSS}
-</style></head><body><main class="shell">
+</style></head><body><main class="shell" aria-label="Capacity">
 <div class="topbar"><div class="brand"><b>spend</b>watch</div><nav class="nav"><a class="active" aria-current="page" href="./">Capacity</a><a href="${esc(spendHref)}">Spend detail</a><a href="${esc(historyHref)}">History</a></nav><div class="top-actions">${THEME_CONTROL_HTML}<button class="button icon" id="refresh" title="Refresh" aria-label="Refresh">&#8635;</button><details class="menu"><summary class="button icon" title="More" aria-label="More actions">&#8943;</summary><div class="menu-list"><button class="button" id="install" hidden>Install app</button><button class="button" id="alerts">Enable alerts</button><button class="button" id="add">Add account</button></div></details></div></div>
 ${authenticationHtml}
 <section class="setup" id="setup"><div class="setup-head"><div><h2>Connect another account</h2><p>Copy one command to a trusted Mac. Provider credentials never reach this dashboard.</p></div><label class="profile-field"><span>Profile name</span><input id="profile-name" value="new-account" maxlength="32" pattern="[a-z0-9][a-z0-9-]*" spellcheck="false"></label></div><div class="provider-setup">
@@ -1065,7 +1065,7 @@ ${authenticationHtml}
   <div class="setup-item" style="--item-accent:#e69a73"><div class="setup-label"><b>Claude</b><span class="auth-kind">Claude OAuth</span></div><p>Official browser sign-in in a separate local Claude configuration.</p><div class="command"><code data-template="spendwatch account add claude --name {name}">spendwatch account add claude --name new-account</code><button class="copy">COPY</button></div></div>
   <div class="setup-item" style="--item-accent:#b8d96b"><div class="setup-label"><b>Lokai</b><span class="auth-kind">API keys</span></div><p>Keys stay in the existing local LiteLLM/1Password setup. This only verifies routes and balances.</p><div class="command"><code>lokai-router check</code><button class="copy">COPY</button></div></div>
 </div></section>
-<header class="capacity-heading"><h1>Capacity</h1><select class="account-jump" aria-label="Jump to account" hidden><option value="">Jump to account</option></select></header>
+<select class="account-jump" aria-label="Jump to account" hidden><option value="">Jump to account</option></select>
 <section class="accounts" aria-label="Accounts">${cards}</section>
 
 <div class="page-meta"><span id="generated" data-generated="${esc(generated)}">Generated ${esc(generated)}</span></div>

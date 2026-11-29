@@ -1,8 +1,6 @@
 export const CAPACITY_CARD_CSS = `
-.capacity-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:18px 0 12px}
-.capacity-heading h1{margin:0;font-size:clamp(22px,2.3vw,32px);line-height:1.1;letter-spacing:-.055em}
 .account-jump{display:none;max-width:52%;min-width:0;min-height:44px;padding:0 8px;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:7px;font:600 12px "Manrope",sans-serif}
-.accounts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:start;gap:12px}
+.accounts{margin-top:12px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:start;gap:12px}
 .account-card.row-start{grid-column-start:1}
 .account-card{min-width:0;scroll-margin-top:12px;display:flex;flex-direction:column;padding:14px 16px 0;border:1px solid var(--line);border-radius:10px;background:var(--card-fill,linear-gradient(145deg,#151a20,#0f1318));box-shadow:0 2px 5px rgb(0 0 0 / .05);animation:enter .25s both;animation-delay:var(--delay)}
 .account-card:focus-visible,.account-jump:focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
@@ -64,7 +62,6 @@ export const CAPACITY_CARD_CSS = `
 @media(min-width:1200px) and (max-height:900px){
   .shell{padding-top:12px;padding-bottom:12px}
   .topbar{padding-bottom:10px}
-  .capacity-heading{margin:10px 0}
   .accounts{gap:10px}
   .account-card{padding:10px 14px 0}
   .account-card:before{margin-top:-11px;margin-bottom:7px}
@@ -75,16 +72,14 @@ export const CAPACITY_CARD_CSS = `
 @media(max-width:959px){.accounts{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:639px){
   .accounts{grid-template-columns:minmax(0,1fr);gap:10px}
-  .capacity-heading{margin:0;padding:8px 0;background:var(--bg)}
-  .account-jump:not([hidden]){display:block}
+  .account-jump:not([hidden]){display:block;margin:8px 0 0 auto}
   .capacity-plan>summary,.openrouter-details>summary{min-height:44px}
   .gemini-row{grid-template-columns:minmax(0,1fr) auto}
   .gemini-row .reset{text-align:right}
   .button.icon{width:44px;height:44px}
 }
 @media(max-width:639px) and (min-height:500px){
-  .capacity-heading{position:sticky;z-index:5;top:0;border-bottom:1px solid var(--line)}
-  .accounts{padding-top:8px}
+  .account-jump{position:sticky;top:8px;z-index:5}
   .account-card{scroll-margin-top:68px}
 }
 `;

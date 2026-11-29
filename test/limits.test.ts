@@ -240,6 +240,7 @@ describe("Codex limits", () => {
     expect(html).toContain("<h2>Codex Secondary</h2><span class=\"account-email\">work@example.com</span>");
     expect(html.indexOf("Codex Primary")).toBeLessThan(html.indexOf("Codex Secondary"));
     expect(html).toContain(".limits{display:grid;grid-template-columns:minmax(0,1fr)");
+    expect(html).not.toContain("<h1>Capacity</h1>");
     expect(html).toContain('aria-label="Jump to account"');
     expect(html).toContain('tabindex="-1" aria-label="Codex Primary"');
     expect(html).toContain("data-account-key=");
