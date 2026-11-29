@@ -15,6 +15,7 @@ import { spawn } from "node:child_process";
 import { accessSync, constants, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
+import { provisionStubKeychain, releaseStubKeychain, type SecurityRunner } from "./antigravity-keychain";
 import { retryAfterMs } from "./capacity-poll";
 import {
   antigravityDirectory,
@@ -44,6 +45,8 @@ export interface AntigravityReadOptions {
   fetch?: typeof fetch;
   /** Test-only path to the `agy` executable; production looks on PATH and in the usual install folders. */
   antigravityCommand?: string;
+  /** Test-only runner for `/usr/bin/security`, which makes the disposable home's stub keychain. */
+  keychainSecurity?: SecurityRunner;
 }
 
 function executable(path: string): boolean {
@@ -92,6 +95,8 @@ export async function refreshAntigravityToken(account: GeminiAccount, now: numbe
       // The installation id is not secret; carrying it keeps this from looking like a new install on every read.
       writeFileSync(join(directory, "installation_id"), readFileSync(join(antigravityDirectory(account.home), "installation_id")), { mode: 0o600, flag: "wx" });
     } catch { /* absent is fine */ }
+    // Without a keychain in the disposable home, macOS showed "Keychain Not Found" on every refresh.
+    provisionStubKeychain(scratch, options.keychainSecurity ? { security: options.keychainSecurity } : {});
     const env: NodeJS.ProcessEnv = { HOME: scratch, PATH: process.env.PATH || "/usr/bin:/bin", TMPDIR: join(scratch, "tmp") };
     for (const name of ["USER", "LOGNAME", "LANG", "LC_ALL"]) if (process.env[name]) env[name] = process.env[name];
     const exited = await new Promise<boolean>((resolve) => {
@@ -106,6 +111,7 @@ export async function refreshAntigravityToken(account: GeminiAccount, now: numbe
     if (token && token.accessToken !== account.credential.accessToken) return token.accessToken;
     throw new GeminiReadError(exited ? 401 : 503, account.email);
   } finally {
+    releaseStubKeychain(scratch);
     rmSync(scratch, { recursive: true, force: true });
   }
 }

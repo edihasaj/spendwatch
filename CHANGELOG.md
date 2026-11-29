@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- Stop macOS's "A keychain cannot be found to store 'antigravity'" dialog, which the Gemini quota refresh raised every
+  five minutes on the collector Mac. The disposable home `agy` refreshes in now has a read-only stub keychain of its
+  own, so the keychain save fails at once and the token stays in its file. The user's keychains are never touched.
+
 - Start the spare accounts (Claude Tertiary and Codex Tertiary) on a row of their own on the
   Capacity page, so a four-column screen reads primaries and secondaries, then Gemini,
   OpenRouter and Local Qwen, then the two spares.
