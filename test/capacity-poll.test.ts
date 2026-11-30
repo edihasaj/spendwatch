@@ -366,6 +366,33 @@ test("three HTTP clients receive one grant, share the result, and do not store c
   } finally { server.stop(true); store.close(); }
 });
 
+test("a published direct read moves the shared snapshot forward and leaves the lease alone", async () => {
+  const store = new CapacityPollStore(":memory:");
+  const server = Bun.serve({ port: 0, fetch: (request) => handleCapacityPoll(request, store) });
+  const request = async (action: string, body: unknown) => {
+    const response = await fetch(new URL(`/api/capacity/poll/${action}`, server.url), {
+      method: "POST", body: JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() as { lease?: string; snapshot?: CapacityResult } };
+  };
+  const reading = (updatedAt: string, usedPercent: number): CapacityResult =>
+    ({ ...snapshot, usage: { ...snapshot.usage, primary: { usedPercent, windowMinutes: 300 }, updatedAt } });
+  try {
+    const identity = { provider: snapshot.provider, account: snapshot.account };
+    const holder = await request("claim", identity);
+    expect(holder.body.lease).toBeDefined();
+    expect((await request("publish", { ...identity, snapshot: reading("2026-10-14T10:05:00Z", 30) })).status).toBe(200);
+    // An older reading never replaces a newer one.
+    expect((await request("publish", { ...identity, snapshot: reading("2026-10-14T10:01:00Z", 99) })).status).toBe(200);
+    const waiting = await request("claim", identity);
+    expect(waiting.body.lease).toBeUndefined();
+    expect(waiting.body.snapshot?.usage.primary?.usedPercent).toBe(30);
+    // The lease holder can still complete its own attempt.
+    expect((await request("complete", { ...identity, lease: holder.body.lease, status: 503 })).status).toBe(200);
+    expect((await request("publish", { ...identity, snapshot: { ...snapshot, account: "other@example.com" } })).status).toBe(400);
+  } finally { server.stop(true); store.close(); }
+});
+
 test("Retry-After accepts seconds and HTTP dates", () => {
   expect(retryAfterMs("3600", 0)).toBe(3_600_000);
   expect(retryAfterMs("Thu, 01 Jan 1970 01:00:00 GMT", 0)).toBe(3_600_000);

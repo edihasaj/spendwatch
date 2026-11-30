@@ -53,10 +53,14 @@ A shared snapshot can freeze while the coordinator is reachable: if the machine
 that wins each lease keeps failing (for example a revoked login on one Mac), the
 coordinator backs off and every other machine keeps receiving the old reading.
 When a machine gets no lease and the newest snapshot it knows, shared or local, is
-more than 15 minutes old, it reads the account directly, at most once per
-15 minutes per account and at most once per hour after a rate limit. The result is
-cached locally only; the remote lease and cooldown are not touched, and an older
-shared snapshot never replaces a newer local reading. A Codex email signed in to
+more than 4 minutes old, it reads the account directly, at most once per
+4 minutes per account and at most once per hour after a rate limit. Four minutes
+plus one two-minute collector cycle stays inside the 7-minute window after which
+a five-hour or weekly card reads "Not current". The machine caches the result and
+publishes it to the coordinator (`/api/capacity/poll/publish`), because the
+dashboard renders the shared snapshot. Publishing replaces the shared snapshot only
+with a newer reading and leaves the lease, failure count and cooldown untouched,
+and an older shared snapshot never replaces a newer local reading. A Codex email signed in to
 several homes is read from the first home that answers, so one stale login does
 not hide a working one; a rate limit stops that fallback because it applies to
 the account.

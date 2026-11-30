@@ -25,8 +25,11 @@ export const MAX_FUTURE_SNAPSHOT_SKEW_MS = 5 * 60_000;
 const RATE_LIMIT_COOLDOWN_MS = 60 * 60_000;
 // A shared snapshot older than this, with no lease to refresh it, means the
 // account's lease holder keeps failing (for example a revoked login on another
-// Mac). Each machine may then read the account itself, at most once per window.
-export const STALE_SNAPSHOT_MS = 15 * 60_000;
+// Mac). Each machine may then read the account itself, at most once per window,
+// and publishes the reading. The card turns "Not current" after five to seven
+// minutes (`staleAfterMs`), so this window plus one two-minute collector cycle
+// must land before that.
+export const STALE_SNAPSHOT_MS = 4 * 60_000;
 
 interface PollRow {
   next_at: number;
@@ -430,6 +433,11 @@ export async function coordinatedCapacity<T extends PollSnapshot>(
         const kept = carrySnapshot(newest, direct);
         sanitizePollSnapshot(kept, key);
         local.cacheSnapshot(provider, account, kept);
+        // The dashboard reads the shared snapshot, so a reading kept only on
+        // this machine would leave the card frozen while the backoff lasts.
+        try {
+          await coordinatorRequest(coordinator, "publish", { provider, account, snapshot: kept }, options);
+        } catch { /* The local cache still holds it; the next stale window retries. */ }
         return kept;
       } catch (error) {
         const failure = error as { status?: number; retryAfterMs?: number; message?: string };
@@ -521,8 +529,16 @@ export async function handleCapacityPoll(
     pollKey(body.provider, body.account);
     const run = <T>(action: (store: CapacityPollStore) => T): T =>
       source instanceof ReconnectingPollStore ? source.use(action) : action(source);
-    if (new URL(request.url).pathname.endsWith("/claim")) {
+    const pathname = new URL(request.url).pathname;
+    if (pathname.endsWith("/claim")) {
       return Response.json(run((store) => store.claim(body.provider, body.account)));
+    }
+    // A direct read made while another machine holds the backoff. It updates
+    // only the shared snapshot, and only when it is newer, so leases and
+    // cooldowns stay with the coordinator.
+    if (pathname.endsWith("/publish")) {
+      run((store) => store.cacheSnapshot(body.provider, body.account, body.snapshot));
+      return Response.json({ ok: true });
     }
     if (typeof body.lease !== "string" || body.lease.length > 100) throw new Error("invalid lease");
     const ok = run((store) => store.complete(body.provider, body.account, body.lease, body));

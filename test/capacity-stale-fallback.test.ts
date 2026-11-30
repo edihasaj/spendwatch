@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CapacityPollStore, coordinatedCapacity, STALE_SNAPSHOT_MS } from "../src/capacity-poll";
+import { CapacityPollStore, CLAUDE_POLL_INTERVAL_MS, coordinatedCapacity, STALE_SNAPSHOT_MS } from "../src/capacity-poll";
+import { staleAfterMs } from "../src/capacity-freshness";
 import { firstReadableHome, type CapacityResult } from "../src/capacity-current";
 
 // The snapshot allowlist checks the real clock, so the fixtures follow it.
@@ -22,11 +23,17 @@ function accessConfig(): string {
 // A coordinator stuck in backoff: never a lease, always the same old snapshot.
 function frozen(snapshot: CapacityResult) {
   const calls: string[] = [];
-  const fetch: typeof globalThis.fetch = async (input) => {
-    calls.push(new URL(String(input)).pathname.split("/").at(-1)!);
+  const published: CapacityResult[] = [];
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const action = new URL(String(input)).pathname.split("/").at(-1)!;
+    calls.push(action);
+    if (action === "publish") {
+      published.push((JSON.parse(String(init?.body)) as { snapshot: CapacityResult }).snapshot);
+      return Response.json({ ok: true });
+    }
     return Response.json({ nextAt: now + 3_600_000, snapshot });
   };
-  return { calls, fetch };
+  return { calls, published, fetch };
 }
 
 test("a fresh shared snapshot without a lease is returned without a direct read", async () => {
@@ -44,7 +51,7 @@ test("a fresh shared snapshot without a lease is returned without a direct read"
 test("a stale shared snapshot is read directly once per window and the newer reading is kept", async () => {
   const store = new CapacityPollStore(":memory:");
   const old = at(now - 20 * 3_600_000);
-  const { calls, fetch } = frozen(old);
+  const { calls, published, fetch } = frozen(old);
   const options = (time: number) => ({ store, coordinator: "https://spendwatch.example/", accessConfigPath: accessConfig(), fetch, now: () => time });
   let reads = 0;
   const read = async () => { reads++; return at(now); };
@@ -52,8 +59,10 @@ test("a stale shared snapshot is read directly once per window and the newer rea
     const first = await coordinatedCapacity("codex", "dev@example.com", read, options(now));
     expect(reads).toBe(1);
     expect(first?.usage.updatedAt).toBe(new Date(now).toISOString());
-    // The shared lease is never completed by a direct read.
-    expect(calls).toEqual(["claim"]);
+    // The shared lease is never completed by a direct read, but the dashboard's
+    // shared snapshot receives the newer reading.
+    expect(calls).toEqual(["claim", "publish"]);
+    expect(published.map((value) => value.usage.updatedAt)).toEqual([new Date(now).toISOString()]);
     // The stale shared snapshot must not overwrite the newer local reading.
     const again = await coordinatedCapacity("codex", "dev@example.com", read, options(now + 60_000));
     expect(reads).toBe(1);
@@ -76,6 +85,13 @@ test("a failed direct read keeps the shared snapshot and a rate limit defers the
     await coordinatedCapacity("codex", "dev@example.com", limited, options(now + STALE_SNAPSHOT_MS + 1));
     expect(reads).toBe(1);
   } finally { store.close(); }
+});
+
+test("a direct read lands before the card stops being current", () => {
+  // Five-hour and weekly windows turn stale after seven minutes; a Mac notices
+  // the stale snapshot on its next cycle, at most two minutes later.
+  expect(STALE_SNAPSHOT_MS + CLAUDE_POLL_INTERVAL_MS).toBeLessThan(staleAfterMs(300));
+  expect(STALE_SNAPSHOT_MS + CLAUDE_POLL_INTERVAL_MS).toBeLessThan(staleAfterMs(7 * 24 * 60));
 });
 
 test("a home that fails falls back to another home signed in to the same email", async () => {

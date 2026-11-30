@@ -235,7 +235,8 @@ export async function serveDashboard(options: DashboardServerOptions): Promise<n
         ).get(JSON.stringify([device])));
         return json({ afterMs: Math.max(0, (row?.sampled_at_ms ?? 0) - 2 * 86_400_000) });
       }
-      if (["/api/capacity/poll/claim", "/api/capacity/poll/complete"].includes(url.pathname) && request.method === "POST") {
+      if (["/api/capacity/poll/claim", "/api/capacity/poll/complete", "/api/capacity/poll/publish"].includes(url.pathname) &&
+          request.method === "POST") {
         if (!postAllowed(request)) return json({ error: "same-origin JSON required" }, 403);
         return handleCapacityPoll(request, capacityPolls);
       }
