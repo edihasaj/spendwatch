@@ -8,6 +8,7 @@ import {
   MAX_FUTURE_SNAPSHOT_SKEW_MS, POLL_INTERVAL_MS, pollIntervalMs, ReconnectingPollStore, retryAfterMs, sanitizePollSnapshot,
 } from "../src/capacity-poll";
 import type { CapacityResult } from "../src/capacity-current";
+import { recordPollReading } from "../src/capacity-poll-history";
 
 const snapshot: CapacityResult = {
   provider: "codex", account: "dev@example.com", pace: null,
@@ -390,6 +391,43 @@ test("a published direct read moves the shared snapshot forward and leaves the l
     // The lease holder can still complete its own attempt.
     expect((await request("complete", { ...identity, lease: holder.body.lease, status: 503 })).status).toBe(200);
     expect((await request("publish", { ...identity, snapshot: { ...snapshot, account: "other@example.com" } })).status).toBe(400);
+  } finally { server.stop(true); store.close(); }
+});
+
+test("readings the coordinator accepts are recorded in the capacity history once", async () => {
+  const store = new CapacityPollStore(":memory:");
+  let failRecording = false;
+  const server = Bun.serve({ port: 0, fetch: (request) => handleCapacityPoll(request, store, (target, value) => {
+    if (failRecording) throw new Error("history unavailable");
+    recordPollReading(target.db, value);
+  }) });
+  const request = async (action: string, body: unknown) => {
+    const response = await fetch(new URL(`/api/capacity/poll/${action}`, server.url), {
+      method: "POST", body: JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() as { lease?: string } };
+  };
+  const reading = (updatedAt: string, usedPercent: number): CapacityResult =>
+    ({ ...snapshot, usage: { ...snapshot.usage, primary: { usedPercent, windowMinutes: 300 }, updatedAt } });
+  const samples = () => store.db.query<{ sampled_at_ms: number; used_percent: number; devices: string }, []>(
+    "SELECT sampled_at_ms, used_percent, devices FROM capacity_history ORDER BY sampled_at_ms").all();
+  try {
+    const identity = { provider: snapshot.provider, account: snapshot.account };
+    const holder = await request("claim", identity);
+    expect((await request("complete", { ...identity, lease: holder.body.lease, snapshot: reading("2026-10-14T10:00:00Z", 12) })).status).toBe(200);
+    // A direct read published by another Mac, then the same reading again.
+    expect((await request("publish", { ...identity, snapshot: reading("2026-10-14T10:05:00Z", 30) })).status).toBe(200);
+    expect((await request("publish", { ...identity, snapshot: reading("2026-10-14T10:05:00Z", 30) })).status).toBe(200);
+    expect(samples().map((row) => [new Date(row.sampled_at_ms).toISOString(), row.used_percent, row.devices])).toEqual([
+      ["2026-10-14T10:00:00.000Z", 12, JSON.stringify(["coordinator"])],
+      ["2026-10-14T10:05:00.000Z", 30, JSON.stringify(["coordinator"])],
+    ]);
+    // A failed attempt carries no reading, and a history failure never fails the poll.
+    const next = await request("claim", { ...identity, account: "other@example.com" });
+    expect((await request("complete", { provider: "codex", account: "other@example.com", lease: next.body.lease, status: 503 })).status).toBe(200);
+    failRecording = true;
+    expect((await request("publish", { ...identity, snapshot: reading("2026-10-14T10:09:00Z", 35) })).status).toBe(200);
+    expect(samples()).toHaveLength(2);
   } finally { server.stop(true); store.close(); }
 });
 

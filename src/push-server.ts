@@ -4,6 +4,7 @@ import { NOTIFICATION_BADGE, NOTIFICATION_ICON } from "./branding";
 import { loadCapacityDashboard } from "./capacity-dashboard";
 import { createCapacityPageRenderer } from "./capacity-page";
 import { handleCapacityPoll, ReconnectingPollStore } from "./capacity-poll";
+import { recordPollReading } from "./capacity-poll-history";
 import {
   PushStore, ReconnectingPushStore, type PendingPushDelivery, type StoredPushSubscription,
 } from "./push-store";
@@ -238,7 +239,7 @@ export async function serveDashboard(options: DashboardServerOptions): Promise<n
       if (["/api/capacity/poll/claim", "/api/capacity/poll/complete", "/api/capacity/poll/publish"].includes(url.pathname) &&
           request.method === "POST") {
         if (!postAllowed(request)) return json({ error: "same-origin JSON required" }, 403);
-        return handleCapacityPoll(request, capacityPolls);
+        return handleCapacityPoll(request, capacityPolls, (store, snapshot) => recordPollReading(store.db, snapshot));
       }
       if (url.pathname === "/api/push/config" && request.method === "GET") {
         return json({ publicKey, thresholds: [30, 15, 10, 5, 0] });

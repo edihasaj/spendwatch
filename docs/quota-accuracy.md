@@ -60,7 +60,12 @@ a five-hour or weekly card reads "Not current". The machine caches the result an
 publishes it to the coordinator (`/api/capacity/poll/publish`), because the
 dashboard renders the shared snapshot. Publishing replaces the shared snapshot only
 with a newer reading and leaves the lease, failure count and cooldown untouched,
-and an older shared snapshot never replaces a newer local reading. A Codex email signed in to
+and an older shared snapshot never replaces a newer local reading.
+The server also records every reading it accepts through `complete` or `publish` in
+the capacity history (devices `["coordinator"]`), so the history page keeps the
+same readings the card showed, including accounts that no uploading Mac can name.
+A reading that also arrives in an uploaded limits file has the same sample key and
+is stored once. A history write failure is logged and never fails the poll. A Codex email signed in to
 several homes is read from the first home that answers, so one stale login does
 not hide a working one; a rate limit stops that fallback because it applies to
 the account.

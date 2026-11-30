@@ -520,6 +520,7 @@ function isCapacityValidationError(error: unknown): boolean {
 export async function handleCapacityPoll(
   request: Request,
   source: CapacityPollStore | ReconnectingPollStore,
+  recordReading?: (store: CapacityPollStore, snapshot: PollSnapshot) => void,
 ): Promise<Response> {
   if (Number(request.headers.get("content-length") ?? 0) > 16_384) return Response.json({ error: "request too large" }, { status: 413 });
   const text = await request.text();
@@ -529,6 +530,16 @@ export async function handleCapacityPoll(
     pollKey(body.provider, body.account);
     const run = <T>(action: (store: CapacityPollStore) => T): T =>
       source instanceof ReconnectingPollStore ? source.use(action) : action(source);
+    // An accepted reading also belongs in the capacity history. Recording it
+    // must never fail the poll, which keeps the card current.
+    const record = (store: CapacityPollStore, value: unknown) => {
+      if (!recordReading || value === undefined) return;
+      try {
+        recordReading(store, sanitizePollSnapshot(value, pollKey(body.provider, body.account)));
+      } catch (error) {
+        console.error(`Capacity history was not recorded: ${(error as Error).message}`);
+      }
+    };
     const pathname = new URL(request.url).pathname;
     if (pathname.endsWith("/claim")) {
       return Response.json(run((store) => store.claim(body.provider, body.account)));
@@ -537,11 +548,18 @@ export async function handleCapacityPoll(
     // only the shared snapshot, and only when it is newer, so leases and
     // cooldowns stay with the coordinator.
     if (pathname.endsWith("/publish")) {
-      run((store) => store.cacheSnapshot(body.provider, body.account, body.snapshot));
+      run((store) => {
+        store.cacheSnapshot(body.provider, body.account, body.snapshot);
+        record(store, body.snapshot);
+      });
       return Response.json({ ok: true });
     }
     if (typeof body.lease !== "string" || body.lease.length > 100) throw new Error("invalid lease");
-    const ok = run((store) => store.complete(body.provider, body.account, body.lease, body));
+    const ok = run((store) => {
+      const accepted = store.complete(body.provider, body.account, body.lease, body);
+      if (accepted) record(store, body.snapshot);
+      return accepted;
+    });
     return Response.json({ ok }, { status: ok ? 200 : 409 });
   } catch (error) {
     // Only a malformed request is the caller's fault. A database failure must

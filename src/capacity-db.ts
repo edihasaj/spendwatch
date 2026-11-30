@@ -176,6 +176,12 @@ export function openCapacityDatabase(path: string): Database {
   const db = new Database(path);
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA busy_timeout = 10000;");
+  ensureCapacitySchema(db);
+  return db;
+}
+
+/** Creates the capacity history tables and adds columns that older databases lack. */
+export function ensureCapacitySchema(db: Database): void {
   db.exec(CAPACITY_SCHEMA);
   const accountColumns = new Set(db.query<{ name: string }, []>(
     "PRAGMA table_info(capacity_account_history)",
@@ -198,7 +204,6 @@ export function openCapacityDatabase(path: string): Database {
   if (!accountColumns.has("copilot_seat_assigned_at_ms")) {
     db.exec("ALTER TABLE capacity_account_history ADD COLUMN copilot_seat_assigned_at_ms INTEGER");
   }
-  return db;
 }
 
 function insertWindow(
@@ -220,6 +225,19 @@ export function writeCapacitySnapshot(
   opts: { collectedAt: number },
 ): { rows: number } {
   const db = openCapacityDatabase(path);
+  try {
+    return recordCapacitySnapshot(db, accounts, opts);
+  } finally {
+    db.close();
+  }
+}
+
+/** Appends account and window samples to an open capacity database; a repeated sample is ignored. */
+export function recordCapacitySnapshot(
+  db: Database,
+  accounts: CodexLimitAccount[],
+  opts: { collectedAt: number },
+): { rows: number } {
   const insertAccount = db.prepare(`
     INSERT OR IGNORE INTO capacity_account_history(
       sample_key, provider, account, sampled_at_ms, observed_at, plan,
@@ -261,7 +279,6 @@ export function writeCapacitySnapshot(
     }
   });
   tx();
-  db.close();
   return { rows };
 }
 
