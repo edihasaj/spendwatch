@@ -12,6 +12,15 @@
  * ever permanently silenced while it is actually failing, and a successful tick resets the
  * whole thing.
  *
+ * The episode reset alone does not bound the traffic, because the monitor polls every 15
+ * seconds and real contention flaps: one lucky tick between two failing bursts ended the
+ * episode and re-armed the first report, so a single sustained fault earned a fresh escalation
+ * every eighth poll — about 720 reports a day for one `55P03`, which is what turned
+ * `spendwatch.monitor.failure` into 6,191 events. A report is therefore also rate bound per
+ * stage and category across episodes: the same failure identity cannot report again until
+ * `reminderMs` has passed, whether or not a successful tick separated the two bursts. Nothing
+ * is ever permanently silenced — once the window closes, the next failing burst reports.
+ *
  * It owns no database and retries nothing: the server keeps issuing the same statements on
  * the next tick, a failed statement is still never replayed, and the managed store still
  * reopens on its next call (`ReconnectingPushStore`).
@@ -136,6 +145,8 @@ export interface MonitorFailureDecision {
   contention: boolean;
   /** Send one telemetry event. */
   report: boolean;
+  /** A report was due, but this stage and category already reported inside `reminderMs`. */
+  throttled: boolean;
   /** Write the privacy-safe line: a first failure, a sustained escalation, or a reminder. */
   log: boolean;
   /** This report is the periodic reminder for an already-reported stage. */
@@ -159,6 +170,12 @@ interface StageState {
   reported: boolean;
   /** Per stage: a run of contended polls in this stage, clamped at the threshold. */
   consecutiveContention: number;
+  /**
+   * This stage has reached the contention threshold during the episode. The crossing itself is
+   * a one-off event, so a burst that crossed while rate throttled must still be allowed to
+   * report once the window closes; without this latch it would be silenced for good.
+   */
+  escalatedOnce: boolean;
 }
 
 /**
@@ -169,6 +186,12 @@ export class MonitorFailurePolicy {
   private readonly now: () => number;
   private readonly reminderMs: number;
   private readonly stages = new Map<MonitorStage, StageState>();
+  /**
+   * When each stage and category last reached GlitchTip. Unlike `stages`, this survives
+   * `succeeded()` on purpose: it is the only memory that separates one report from a flood.
+   * Keyed by `stage:category`, so at most stages × categories entries can ever exist.
+   */
+  private readonly lastReportAtMs = new Map<string, number>();
   private startedAtMs?: number;
   private lastReminderAtMs?: number;
   private episodeFailures = 0;
@@ -191,7 +214,8 @@ export class MonitorFailurePolicy {
 
     // One gate for every "another writer has it" class: native SQLite's locked/busy and the
     // managed backend's 55P03. Any other failure breaks the run, as the old rule did.
-    const state = this.stages.get(stage) ?? { attempts: 0, reported: false, consecutiveContention: 0 };
+    const state = this.stages.get(stage)
+      ?? { attempts: 0, reported: false, consecutiveContention: 0, escalatedOnce: false };
     state.attempts++;
     this.stages.set(stage, state);
 
@@ -203,6 +227,7 @@ export class MonitorFailurePolicy {
       const consecutive = Math.min(previous + 1, CONTENTION_ESCALATION_THRESHOLD);
       // Once, on the crossing — a run that stays locked must not report every later poll.
       escalated = consecutive === CONTENTION_ESCALATION_THRESHOLD && previous !== CONTENTION_ESCALATION_THRESHOLD;
+      if (consecutive === CONTENTION_ESCALATION_THRESHOLD) state.escalatedOnce = true;
       state.consecutiveContention = consecutive;
     } else {
       state.consecutiveContention = 0; // mixed errors cannot be added up towards the fourth
@@ -210,14 +235,26 @@ export class MonitorFailurePolicy {
 
     // The first failure of a stage reports; contention waits for the fourth consecutive
     // poll, exactly as SQLite's `database is locked` always has.
-    const first = !state.reported && (!classified.contention || escalated);
+    const first = !state.reported && (!classified.contention || state.escalatedOnce);
     const reminder = !first && state.reported && now - (this.lastReminderAtMs ?? 0) >= this.reminderMs;
-    const report = first || reminder;
+    // For contention only, the rate bound spans episode boundaries. Another writer releasing
+    // the lock ends an episode without ending the fault, so a fault that flaps across a 15-second
+    // poll re-earned its escalation every eighth poll. `state.reported` deliberately stays false
+    // while throttled, so the report becomes due again the moment the window closes instead of
+    // being swallowed for the rest of the episode. A genuine defect keeps the old contract: a
+    // known-good tick in between means the next occurrence is a new fault and reports at once.
+    const key = `${stage}:${classified.category}`;
+    const lastReport = this.lastReportAtMs.get(key);
+    const throttled = classified.contention
+      && lastReport !== undefined
+      && now - lastReport < this.reminderMs;
+    const report = (first || reminder) && !throttled;
     // The first contended poll says so in the log only: an operator sees the writer lock
     // arrive before the fourth poll decides whether it is sustained.
     const announce = classified.contention && state.attempts === 1 && !escalated;
     if (report) {
       state.reported = true;
+      if (classified.contention) this.lastReportAtMs.set(key, now);
       this.episodeReports++;
       if (reminder) this.lastReminderAtMs = now;
     }
@@ -228,6 +265,7 @@ export class MonitorFailurePolicy {
       ...(classified.code ? { code: classified.code } : {}),
       contention: classified.contention,
       report,
+      throttled,
       log: report || escalated || announce,
       reminder,
       escalated,
@@ -245,6 +283,7 @@ export class MonitorFailurePolicy {
     this.lastReminderAtMs = undefined;
     this.episodeFailures = 0;
     this.episodeReports = 0;
+    // `lastReportAtMs` is kept on purpose: the cross-episode rate bound is the whole point.
   }
 
   snapshot(): { episodeFailures: number; episodeReports: number } {

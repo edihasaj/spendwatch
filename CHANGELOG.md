@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- Stop GlitchTip SPENDWATCH-5 (`spendwatch.monitor.failure`, 6,191 events) flooding itself. A contended
+  monitor failure — the capacity writer holding the lock, which `observe` is built to expect — now reports at
+  most once per 30 minutes for a stage and category, across successful ticks as well as within one episode.
+  Before, every lucky poll between two blocked bursts ended the episode and re-armed the escalation, so one
+  sustained `55P03` produced a report every eighth poll at the 15-second interval, about 720 a day. The fault
+  is never silenced: after the window a still-failing monitor reports again, and every blocked burst still
+  writes its privacy-safe line to stderr. A genuine defect (a malformed capacity file, a missing table) is
+  unchanged and still reports at once when a good tick separated the two occurrences.
 - Answer the first dashboard read after a lost database connection instead of failing it. The capacity page,
   `/api/managed-health` and `/api/managed-watermark` retry once on a fresh connection when the socket died. A
   temporary database state (lost socket, statement timeout, writer lock) now answers 503 with `Retry-After` and sends
