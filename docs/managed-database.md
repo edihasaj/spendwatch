@@ -74,6 +74,15 @@ a process restart begins a fresh episode. Nothing is retried or replayed: the fa
 is still never re-run on the dead connection, the next tick issues it again, and
 `ReconnectingPushStore` still discards and reopens only on a transport death.
 
+A contended failure is the exception to that reset, because another writer briefly releasing the
+lock is not the end of the fault. The monitor polls every 15 seconds, so an episode boundary on
+every lucky poll re-armed the escalation and one sustained `55P03` reported every eighth poll —
+about 720 events a day, which is what filled GlitchTip SPENDWATCH-5 with 6,191 events. So a
+contended stage and category can report at most once per 30 minutes across episode boundaries,
+while a genuine defect keeps the contract above and reports at once when a good tick separated the
+two occurrences. Contention is never silenced: once the window closes, a fault that is still
+failing reports again even inside the same episode.
+
 What a report and the log line may carry is bounded to a failure identity: the fixed stage
 (`load-capacity`, `observe` or `pending-deliveries`), a category from a closed list, and an
 exact five-character SQLSTATE or fixed errno name. Error messages, file paths, endpoints and

@@ -225,7 +225,14 @@ describe("capacity monitor real ticks", () => {
     const second = new Database(databasePath);
     second.exec("BEGIN IMMEDIATE;");
     await tick(h, CONTENTION_ESCALATION_THRESHOLD);
-    expect(h.reports).toHaveLength(2);       // the next episode earns its own escalation
+    // An episode boundary is not the end of the fault: another writer briefly releasing the
+    // write lock re-armed the escalation every eighth poll, which is how one `55P03` reached
+    // 6,191 events. The same stage and category stay rate bound across the good tick.
+    expect(h.reports).toHaveLength(1);
+    h.advance(30 * 60_000);
+    await h.tick();
+    expect(h.reports).toHaveLength(2);       // still failing after the window: it reports again
+    expect(h.reports[1]).toMatchObject({ contention: true, escalated: false });
     second.exec("ROLLBACK;");
     second.close();
     pushes.close();
@@ -268,7 +275,40 @@ describe("capacity monitor managed failure classes", () => {
     expect(h.snapshot().episodeFailures).toBe(0);
     contended = true;
     await tick(h, CONTENTION_ESCALATION_THRESHOLD);
-    expect(h.reports).toHaveLength(3);
+    expect(h.reports).toHaveLength(2);       // the good tick did not hand this fault a new budget
+    h.advance(30 * 60_000);
+    await h.tick();
+    expect(h.reports).toHaveLength(3);       // and the sustained contention is never silenced
+  });
+
+  test("contention that flaps across a good tick stays rate bound for the whole day", async () => {
+    // The production shape of SPENDWATCH-5 (6,191 events): the capacity writer wins the lock
+    // for four 15-second polls, the monitor gets one poll in, and the cycle repeats. Each lucky
+    // poll used to end the episode and hand the same fault a fresh escalation report, so one
+    // `55P03` produced a report every eight polls — about 720 a day.
+    const capacityPath = file("capacity.json");
+    writeFileSync(capacityPath, VALID_CAPACITY);
+    let contended = true;
+    const store = fakeStore({
+      observe: () => { if (contended) throw new ManagedDatabaseError(LOCK_CONTENTION_SQLSTATE); },
+    });
+    const h = drive({ capacityPath, store, reminderMs: 30 * 60_000 });
+
+    const pollMs = 15_000;
+    const polls = (8 * 60 * 60_000) / pollMs;         // one eight-hour shift of polls
+    for (let poll = 0; poll < polls; poll++) {
+      contended = poll % 5 !== 4;                      // four blocked polls, one that gets in
+      h.advance(pollMs);
+      await h.tick();
+    }
+
+    // 2,304 escalation-worthy bursts over the shift, and telemetry is still bounded by the
+    // reminder window: one report per half hour, never one per cycle.
+    expect(h.reports.length).toBeGreaterThan(0);
+    expect(h.reports.length).toBeLessThanOrEqual(17);
+    // The operator keeps seeing the fault: every blocked burst still says so on the log.
+    expect(h.lines.length).toBeGreaterThan(h.reports.length);
+    expect(h.lines.every((line) => line.includes("capacity check failed at observe"))).toBe(true);
   });
 
   test("an ordinary managed failure is not contention and reports at once with its SQLSTATE", async () => {
