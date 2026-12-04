@@ -91,6 +91,20 @@ gate. Historical events that use the older category do not identify the lock.
 GlitchTip intake receives the stage and category together in the `operation`
 tag and the SQLSTATE in `error_code`.
 
+HTTP requests use the same classification (`src/http-failure.ts`). The capacity
+page, `/api/managed-health` and `/api/managed-watermark` are idempotent reads, so
+when their connection died they retry once on the fresh connection the holder
+opens; a statement timeout or SQL error is never retried, and writes are never
+replayed. A request that still meets a temporary state (`managed-transport`,
+`managed-timeout`, `managed-lock-contention`, `managed-writer-deferred` or
+`sqlite-busy`) answers 503 with `Retry-After: 5`. Its `spendwatch.http.failure`
+report is sent once per route and category per outage, then once per 30 minutes
+while it lasts; a successful request on the route ends the outage. Other
+failures answer 500 and report every time. Each report carries the route in
+`operation` (`http.<route>` from a closed list), the `category`, the `status`
+and the SQLSTATE in `code`. Before this, every failed request reported with only
+its method, and the first read after a connection died always failed.
+
 The ordinary CLI must retain native `bun:sqlite`, including its self-contained
 build and local history archives. The managed server will select PostgreSQL
 only for its exact configured application database path. Other local SQLite
