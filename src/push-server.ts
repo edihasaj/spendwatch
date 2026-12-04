@@ -10,6 +10,9 @@ import {
 } from "./push-store";
 import { SERVICE_WORKER_SOURCE } from "./service-worker";
 import { reportOperationalError } from "./telemetry";
+import {
+  HttpFailurePolicy, httpFailureResponse, httpFailureTags, httpRoute, readWithReconnect,
+} from "./http-failure";
 import { managedDeploymentMode } from "./database";
 import {
   MonitorFailurePolicy,
@@ -218,28 +221,36 @@ export async function serveDashboard(options: DashboardServerOptions): Promise<n
 
   const publicRoot = resolve(options.publicDir);
   const renderCapacityPage = createCapacityPageRenderer(options.capacityPath, options.databasePath);
+  const httpFailures = new HttpFailurePolicy();
   Bun.serve({
     hostname: options.host,
     port: options.port,
     async fetch(request) {
+      const route = httpRoute(new URL(request.url).pathname);
       try {
       const url = new URL(request.url);
       if (url.pathname === "/api/managed-health" && managedDeploymentMode()) {
-        const healthy = capacityPolls.use((polls) => polls.db.query<{ ok: number }, []>("SELECT 1 AS ok").get()?.ok === 1);
+        const healthy = readWithReconnect(() => capacityPolls.use(
+          (polls) => polls.db.query<{ ok: number }, []>("SELECT 1 AS ok").get()?.ok === 1,
+        ));
+        httpFailures.succeeded(route);
         return json({ ready: healthy }, healthy ? 200 : 503);
       }
       if (url.pathname === "/api/managed-watermark" && managedDeploymentMode() && request.method === "GET") {
         const device = url.searchParams.get("device") ?? "";
         if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(device)) return json({ error: "invalid device" }, 400);
-        const row = capacityPolls.use((polls) => polls.db.query<{ sampled_at_ms: number }, [string]>(
+        const row = readWithReconnect(() => capacityPolls.use((polls) => polls.db.query<{ sampled_at_ms: number }, [string]>(
           "SELECT sampled_at_ms FROM capacity_history WHERE source='codex-session-log' AND devices=? ORDER BY sampled_at_ms DESC LIMIT 1",
-        ).get(JSON.stringify([device])));
+        ).get(JSON.stringify([device]))));
+        httpFailures.succeeded(route);
         return json({ afterMs: Math.max(0, (row?.sampled_at_ms ?? 0) - 2 * 86_400_000) });
       }
       if (["/api/capacity/poll/claim", "/api/capacity/poll/complete", "/api/capacity/poll/publish"].includes(url.pathname) &&
           request.method === "POST") {
         if (!postAllowed(request)) return json({ error: "same-origin JSON required" }, 403);
-        return handleCapacityPoll(request, capacityPolls, (store, snapshot) => recordPollReading(store.db, snapshot));
+        const response = await handleCapacityPoll(request, capacityPolls, (store, snapshot) => recordPollReading(store.db, snapshot));
+        httpFailures.succeeded(route);
+        return response;
       }
       if (url.pathname === "/api/push/config" && request.method === "GET") {
         return json({ publicKey, thresholds: [30, 15, 10, 5, 0] });
@@ -287,7 +298,8 @@ export async function serveDashboard(options: DashboardServerOptions): Promise<n
       }
       if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405 });
       if (url.pathname === "/" || url.pathname === "/index.html") {
-        const html = renderCapacityPage();
+        const html = readWithReconnect(() => renderCapacityPage());
+        httpFailures.succeeded(route);
         return new Response(request.method === "HEAD" ? null : html, {
           headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
         });
@@ -303,10 +315,11 @@ export async function serveDashboard(options: DashboardServerOptions): Promise<n
         headers: { "Cache-Control": "private, no-store" },
       });
       } catch (error) {
-        void reportOperationalError("spendwatch.http.failure", error, {
-          method: request.method.toLowerCase(),
-        });
-        return json({ error: "internal error" }, 500);
+        const decision = httpFailures.note(route, error);
+        if (decision.report) {
+          void reportOperationalError("spendwatch.http.failure", error, httpFailureTags(decision, request.method));
+        }
+        return httpFailureResponse(decision);
       }
     },
   });

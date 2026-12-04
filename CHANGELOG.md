@@ -1,6 +1,13 @@
 # Changelog
 
 ## Unreleased
+- Answer the first dashboard read after a lost database connection instead of failing it. The capacity page,
+  `/api/managed-health` and `/api/managed-watermark` retry once on a fresh connection when the socket died. A
+  temporary database state (lost socket, statement timeout, writer lock) now answers 503 with `Retry-After` and sends
+  one `spendwatch.http.failure` report per route and outage, with a 30-minute reminder, instead of a 500 and a report
+  per request. Every HTTP report now carries the route, category and exact SQLSTATE; genuine defects still answer 500
+  and report every time. Before, GlitchTip SPENDWATCH-4 held 15 GET events tagged only `ManagedDatabaseError`.
+
 - Stop macOS's "A keychain cannot be found to store 'antigravity'" dialog, which the Gemini quota refresh raised every
   five minutes on the collector Mac. The disposable home `agy` refreshes in now has a read-only stub keychain of its
   own, so the keychain save fails at once and the token stays in its file. The user's keychains are never touched.
