@@ -51,7 +51,9 @@ evidence file) and add the release paragraph to the manager runbook.
 
 Requirements: Docker Desktop, `gate-slot`, the manager repo (`MANAGER_DIR`), the
 private Wrangler config and operator tokens it already uses, and a Cloudflare
-token from `wrangler auth token`. The proof path (no differing files) and the
-overlay detection were run against production on 5 December 2026; the first
-overlay release that used the script's deploy path is the 2caccbe release's
-successor, so check its receipt before trusting a rollback.
+token from `wrangler auth token`.
+
+Status: the proof path and the overlay detection ran against production on
+5 December 2026. The deploy path performs the same steps that released
+`2caccbe` by hand that day, but it has not yet run end to end, so read its first
+receipt before relying on it.
