@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""Release Spendwatch production as an overlay on the running image, or prove it is live.
+
+The running image is the authority: its `/app/src` is compared with this commit.
+No difference means the release is already live and only the proof runs.
+Otherwise the differing `src/` files (at most --max-files) are overlaid on the
+running runtime image, the validator is repackaged, both are pushed, the Worker
+is deployed, and the runtime is suspended, resumed and read back. Prints one
+JSON receipt and exits non-zero without proof. See docs/RELEASING.md.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+ACCOUNT = "ef557fd30cdf86dfadc7331fa29cf064"
+REGISTRY = f"registry.cloudflare.com/{ACCOUNT}/spendwatch-cloudflare"
+REPO = Path(__file__).resolve().parent.parent
+HOME = Path.home()
+MANAGER = Path(os.environ.get("MANAGER_DIR", HOME / "Projects/manager"))
+WRANGLER_CONFIG = Path(os.environ.get("SPENDWATCH_WRANGLER_CONFIG",
+                       HOME / ".local/state/spendwatch-completeness-repair-20261020/release/production-wrangler.private.json"))
+DOCKER = "/Applications/Docker.app/Contents/Resources"
+MANIFEST = ".spendwatch-source-manifest.json"
+OVERLAY = """ARG BASE
+FROM ${BASE}
+COPY --chmod=0644 overlay/ /app/
+COPY --chmod=0644 source-manifest.json /app/.spendwatch-source-manifest.json
+RUN cd /app && bun build src/cli.ts --compile --outfile /opt/spendwatch-bin/spendwatch && chmod -R go+rX /app /opt/spendwatch-bin
+"""
+
+
+def fail(message: str) -> None:
+    print(json.dumps({"ok": False, "error": message}))
+    sys.exit(1)
+
+
+def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, text=True, capture_output=True, **kwargs)
+
+
+class Cloudflare:
+    def __init__(self, token_file: Path) -> None:
+        raw = token_file.read_text().strip()
+        self.token = json.loads(raw)["token"] if raw.startswith("{") else raw
+
+    def api(self, path: str, method: str = "GET", body: dict | None = None):
+        request = urllib.request.Request(
+            f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}/{path}", method=method,
+            data=None if body is None else json.dumps(body).encode(),
+            headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json",
+                     "User-Agent": "spendwatch-release/1"})  # Cloudflare 403s Python's default agent.
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return json.load(response)["result"]
+
+    def application(self, name: str) -> dict:
+        found = [a for a in self.api("containers/applications") if a["name"] == name]
+        if not found:
+            fail("container application not found: " + name)
+        return found[0]
+
+    def rollout(self, app: dict) -> dict:
+        return self.api(f"containers/applications/{app['id']}/rollouts")[0]
+
+
+class Docker:
+    """Docker with a throwaway config holding a short-lived registry credential."""
+
+    def __init__(self, cf: Cloudflare, push: bool) -> None:
+        self.env = dict(os.environ, PATH=f"{DOCKER}/bin:{os.environ['PATH']}")
+        self.config = tempfile.mkdtemp(prefix="spendwatch-registry-", dir="/tmp")
+        os.chmod(self.config, 0o700)
+        os.symlink(f"{DOCKER}/cli-plugins", f"{self.config}/cli-plugins")
+        host = run(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], env=self.env).stdout.strip()
+        self.env.update(DOCKER_CONFIG=self.config, DOCKER_HOST=host)
+        credential = cf.api("containers/registries/registry.cloudflare.com/credentials", "POST",
+                            {"expiration_minutes": 15, "permissions": ["pull", "push"] if push else ["pull"]})
+        auth = base64.b64encode(f"{credential['username']}:{credential['password']}".encode()).decode()
+        del credential
+        Path(self.config, "config.json").write_text(json.dumps({"auths": {"registry.cloudflare.com": {"auth": auth}}}))
+
+    def close(self) -> None:
+        shutil.rmtree(self.config, ignore_errors=True)
+
+    def run(self, *args: str, **kwargs) -> subprocess.CompletedProcess:
+        return run(["docker", *args], env=self.env, **kwargs)
+
+    def pull(self, image: str) -> None:
+        if self.run("pull", "-q", "--platform", "linux/amd64", image).returncode:
+            fail("could not pull " + image)
+
+    def extract(self, image: str, destination: Path) -> None:
+        container = self.run("create", "--platform", "linux/amd64", image).stdout.strip()
+        try:
+            for source, target in (("/app/src", "src"), (f"/app/{MANIFEST}", MANIFEST)):
+                if self.run("cp", f"{container}:{source}", str(destination / target)).returncode:
+                    fail("could not read " + source)
+        finally:
+            self.run("rm", container)
+
+    def push(self, tag: str) -> str:
+        for _ in range(8):  # The registry sometimes answers "blob unknown"; a retry succeeds.
+            if self.run("push", tag).returncode == 0:
+                break
+            time.sleep(5)
+        else:
+            fail("push failed: " + tag)
+        digest = self.run("buildx", "imagetools", "inspect", "--format", "{{.Manifest.Digest}}", tag).stdout.strip()
+        if not digest.startswith("sha256:"):
+            fail("could not read digest of " + tag)
+        return digest
+
+
+def tree(root: Path) -> dict[str, str]:
+    return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def revision(manifest: dict[str, str]) -> str:
+    return hashlib.sha256("".join(manifest[k] for k in sorted(manifest)).encode()).hexdigest()
+
+
+def release_pin() -> str:
+    source = (MANAGER / "configs/spendwatch-cloudflare/release.ts").read_text()
+    return json.loads(source.split("=", 1)[1].split(" as const;", 1)[0])["production"]
+
+
+def control(operation: str) -> dict:
+    result = run([sys.executable, "spendwatch_control.py", "production", operation], cwd=MANAGER / "scripts/ops-apps-cloudflare")
+    if result.returncode:
+        return {"error": (result.stderr.strip().splitlines() or [""])[-1][:200]}
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--token-file", type=Path, required=True)
+    parser.add_argument("--max-files", type=int, default=5, help="refuse to overlay more differing src files than this")
+    parser.add_argument("--dry-run", action="store_true", help="report the overlay set and stop before building")
+    options = parser.parse_args()
+    sha = run(["git", "rev-parse", "HEAD"], cwd=REPO).stdout.strip()
+    if run(["git", "status", "--porcelain", "--", "src", "package.json", "bun.lock"], cwd=REPO).stdout.strip():
+        fail("src, package.json or bun.lock has uncommitted changes")
+    run(["git", "fetch", "-q", "origin", "master"], cwd=REPO)
+    if run(["git", "merge-base", "--is-ancestor", "HEAD", "origin/master"], cwd=REPO).returncode:
+        fail("HEAD is not contained in origin/master")
+    cf = Cloudflare(options.token_file)
+    runtime_app = cf.application("spendwatch-eu-spendwatchruntime")
+    base = runtime_app["configuration"]["image"]
+    work = Path(tempfile.mkdtemp(prefix="spendwatch-release-", dir="/tmp"))
+    docker = Docker(cf, push=not options.dry_run)
+    try:
+        docker.pull(base)
+        live = work / "live"
+        live.mkdir()
+        docker.extract(base, live)
+        head = work / "head"
+        head.mkdir()
+        subprocess.run(f"git archive {sha} src | tar -x -C {head}", shell=True, cwd=REPO, check=True)
+        manifest = json.loads((live / MANIFEST).read_text())
+        if revision(manifest) != release_pin():
+            fail("running image manifest does not match the release.ts pin")
+        live_src, head_src = tree(live / "src"), tree(head / "src")
+        changed = sorted(k for k in live_src.keys() | head_src.keys() if live_src.get(k) != head_src.get(k))
+        receipt = {"source": sha, "base_image": base, "changed_files": changed, "deployed_by_this_run": False}
+        if len(changed) > options.max_files or any(k not in head_src for k in changed):
+            fail(f"refusing to overlay {len(changed)} files (max {options.max_files}) or a deletion: {changed[:10]}")
+        if changed and not options.dry_run:
+            receipt.update(deploy(cf, docker, work, base, manifest, changed, head))
+        elif changed:
+            print(json.dumps({"ok": True, "dry_run": True, **receipt}))
+            return
+        status = control("status").get("runtime", {})
+        verify = control("verify")
+        pin = revision(manifest) if not changed else receipt["revision"]
+        app = cf.application("spendwatch-eu-spendwatchruntime")
+        rollout = cf.rollout(app)
+        ok = (status.get("ready") and status.get("revision") == pin and "error" not in verify
+              and rollout["status"] == "completed")
+        receipt.update(ok=bool(ok), live_revision=status.get("revision"), pin=pin, image=app["configuration"]["image"],
+                       rollout=rollout["id"], rollout_status=rollout["status"], routes=verify.get("routes"))
+        print(json.dumps(receipt))
+        sys.exit(0 if ok else 1)
+    finally:
+        docker.close()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def deploy(cf: Cloudflare, docker: Docker, work: Path, base: str, manifest: dict[str, str],
+           changed: list[str], head: Path) -> dict:
+    overlay = work / "ctx/overlay"
+    for name in changed:
+        target = overlay / "src" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(head / "src" / name, target)
+        manifest["source/app/src/" + name] = hashlib.sha256(target.read_bytes()).hexdigest()
+    (work / "ctx/source-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    (work / "ctx/Dockerfile").write_text(OVERLAY)
+    new_revision = revision(manifest)
+    tag = f"{REGISTRY}:runtime-{new_revision[:12]}"
+    validator_tag = f"{REGISTRY}:validator-{new_revision[:12]}"
+    steps = [["gate-slot", "--", "docker", "buildx", "build", "--platform", "linux/amd64", "--load",
+              "--build-arg", f"BASE={base}", "-t", tag, str(work / "ctx")]]
+    (work / "vctx").mkdir()
+    shutil.copyfile(MANAGER / "configs/spendwatch-cloudflare/validator.Dockerfile", work / "vctx/Dockerfile")
+    steps.append(["gate-slot", "--", "docker", "buildx", "build", "--platform", "linux/amd64", "--load",
+                  "--build-arg", f"RUNTIME_IMAGE={tag}", "-t", validator_tag, str(work / "vctx")])
+    for step in steps:
+        built = run(step, env=docker.env)
+        if built.returncode:
+            fail("image build failed: " + (built.stderr.strip().splitlines() or [""])[-1][:200])
+    runtime_digest, validator_digest = docker.push(tag), docker.push(validator_tag)
+    config = json.loads(WRANGLER_CONFIG.read_text())
+    backup = WRANGLER_CONFIG.with_name(WRANGLER_CONFIG.name.replace(".private.json", f".before-{new_revision[:8]}.private.json"))
+    shutil.copy2(WRANGLER_CONFIG, backup)
+    for container in config["containers"]:
+        digest = runtime_digest if container["class_name"] == "SpendwatchRuntime" else validator_digest
+        container["image"] = f"{REGISTRY}@{digest}"
+    WRANGLER_CONFIG.write_text(json.dumps(config, indent=2))
+    pin_file = MANAGER / "configs/spendwatch-cloudflare/release.ts"
+    pin_file.write_text(pin_file.read_text().replace(release_pin(), new_revision))
+    env = dict(os.environ, CLOUDFLARE_ACCOUNT_ID=ACCOUNT, CLOUDFLARE_API_TOKEN=cf.token,
+               PATH=f"{os.path.expanduser('~/.local/share/node/current/bin')}:/opt/homebrew/bin:{os.environ['PATH']}")
+    deployed = run(["./node_modules/.bin/wrangler", "deploy", "--config", str(WRANGLER_CONFIG), "--keep-vars"],
+                   cwd=MANAGER / "configs/spendwatch-cloudflare", env=env)
+    if deployed.returncode:
+        fail("wrangler deploy failed; restore " + str(backup))
+    if control("suspend").get("status") not in (200, 204):
+        fail("protected suspend failed")
+    time.sleep(160)
+    if control("resume").get("status") not in (200, 204):
+        fail("protected resume failed")
+    for _ in range(40):  # A 204 from resume is not proof; wait for the new revision to be reported.
+        status = control("status").get("runtime", {})
+        if status.get("ready") and status.get("revision") == new_revision:
+            break
+        time.sleep(20)
+    return {"deployed_by_this_run": True, "revision": new_revision, "runtime_image": f"{REGISTRY}@{runtime_digest}",
+            "validator_image": f"{REGISTRY}@{validator_digest}", "rollback_config": str(backup)}
+
+
+if __name__ == "__main__":
+    main()
