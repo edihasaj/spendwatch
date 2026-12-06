@@ -56,6 +56,7 @@ export interface GeminiCapacityResult {
   account: string;
   usage: {
     accountEmail: string;
+    profile?: string;
     /** The Code Assist tier name, e.g. `Google AI Ultra`. */
     loginMethod?: string;
     primary: CapacityWindow | null;
@@ -347,7 +348,9 @@ async function accountCapacity(
 ): Promise<GeminiCapacityResult | undefined> {
   if (account.signIn === "antigravity") {
     const { quota, tier } = await readAntigravityQuota(account, now, options);
-    return geminiCapacityResult(quota, { email: account.email, tier }, now);
+    const result = geminiCapacityResult(quota, { email: account.email, tier }, now);
+    if (result && account.profile) result.usage.profile = account.profile;
+    return result;
   }
   // Refresh ahead of expiry rather than spending a guaranteed 401 to discover
   // it; the token lives only in this session object.
@@ -391,7 +394,9 @@ export async function currentGeminiCapacity(
   const byAccount = new Map<string, GeminiCapacityResult>();
   for (const [index, item] of settled.entries()) {
     if (item.status === "fulfilled" && item.value) {
-      byAccount.set(item.value.account.toLowerCase(), item.value);
+      const profile = accounts[index]?.profile;
+      const result = profile ? { ...item.value, usage: { ...item.value.usage, profile } } : item.value;
+      byAccount.set(result.account.toLowerCase(), result);
       continue;
     }
     if (item.status === "rejected") {

@@ -213,6 +213,14 @@ named by `id_token_email`. `retrieveUserQuota` refuses an Antigravity login, so
 and `resetTime`. Code Assist serves this only to an Antigravity client, so the
 User-Agent is `antigravity/spendwatch (<platform>; <arch>)`.
 
+The collector also reads the T3 `antigravity` and `antigravity-secondary`
+instances in place. T3 stores each sign-in under
+`~/.t3/userdata/providers/antigravity/<SHA-256 of instance ID>/antigravity-acp`.
+The instance names give the cards **Gemini Primary** and **Gemini Secondary**.
+When a GateFox home holds the same Antigravity login, its credential is used and
+the T3 instance still supplies the card's name. The same file ownership and
+permissions checks apply to both locations.
+
 Antigravity reports two pools: every `gemini-*` id shares one, and the Claude
 and GPT models the plan also includes (`claude-*`, `gpt-*`) share another.
 GateFox serves Claude Opus 5.5, Claude Sonnet 5.5 and GPT-OSS 120B through its

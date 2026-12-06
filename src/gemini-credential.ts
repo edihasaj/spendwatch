@@ -10,9 +10,10 @@
 // under its own lock; a collector that saved a rotated grant could strand the
 // stored login. Nothing here returns or logs a token, and a refusal is always a
 // fixed reason, never a path.
+import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { readGatewayConfig, resolveStateDirectory, type GatewayConfigView } from "./gateway-config";
 
 /** Refresh this far before the deadline so a slow collect cannot race it. */
@@ -36,6 +37,7 @@ export interface GeminiAccount {
   email: string;
   credential: GeminiCredential;
   signIn: GeminiSignIn;
+  profile?: string;
 }
 
 /** Why a credential file was refused. Fixed reasons only: never a path. */
@@ -45,8 +47,20 @@ export function credentialPath(home: string): string {
   return join(home, ".gemini", "oauth_creds.json");
 }
 
-/** Where `agy` keeps its sign-in inside a home (harness-gateway src/providers/antigravity-home.ts). */
+// T3 keys each Antigravity provider directory by the SHA-256 of its instance ID.
+const T3_ANTIGRAVITY_PROFILES = new Map(
+  ([["antigravity", "primary"], ["antigravity-secondary", "secondary"]] as const).map(([id, profile]) =>
+    [createHash("sha256").update(id).digest("hex"), profile] as const),
+);
+
+function t3AntigravityProfile(home: string): string | undefined {
+  if (basename(home) !== "antigravity-acp") return undefined;
+  return T3_ANTIGRAVITY_PROFILES.get(basename(dirname(home)));
+}
+
+/** Where `agy` keeps its sign-in, including T3's provider-specific app data directory. */
 export function antigravityDirectory(home: string): string {
+  if (t3AntigravityProfile(home)) return home;
   return join(home, ".gemini", "antigravity-cli");
 }
 
@@ -172,8 +186,7 @@ export function geminiAccountEmail(home: string): string | undefined {
  * (harness-gateway src/config.ts:368), defaulting it to `<stateDirectory>/gemini-home`.
  * Both are read here through the gateway-config helpers Spendwatch already uses,
  * so a relative `geminiHome` lands beside the gateway's own files and one
- * resolution rule exists in this repo. The personal `~/.gemini` login follows as
- * a second account. Nothing from the config is logged, and none of it is written.
+ * resolution rule exists in this repo. The T3 profiles and personal login follow.
  */
 export function geminiCredentialHomes(
   config: GatewayConfigView = readGatewayConfig(),
@@ -187,6 +200,9 @@ export function geminiCredentialHomes(
     // credential file is the opt-in, so a home with no file costs one stat.
     const stateDirectory = resolveStateDirectory(config);
     if (stateDirectory) homes.push(join(stateDirectory, "gemini-home"));
+  }
+  for (const id of T3_ANTIGRAVITY_PROFILES.keys()) {
+    homes.push(join(base, ".t3", "userdata", "providers", "antigravity", id, "antigravity-acp"));
   }
   homes.push(base);
   return [...new Set(homes.map((home) => resolve(home)))];
@@ -250,13 +266,17 @@ export interface GeminiHomeScan {
 }
 
 export function scanGeminiHomes(homes: string[]): GeminiHomeScan {
-  const accounts: GeminiAccount[] = [];
+  const accounts = new Map<string, GeminiAccount>();
   const refusals: Array<{ home: string; reason: GeminiHomeRefusal }> = [];
-  const seen = new Set<string>();
   const add = (home: string, email: string, credential: GeminiCredential, signIn: GeminiSignIn) => {
-    if (seen.has(email.toLowerCase())) return;
-    seen.add(email.toLowerCase());
-    accounts.push({ home, email, credential, signIn });
+    const key = email.toLowerCase();
+    const previous = accounts.get(key);
+    const profile = signIn === "antigravity" ? t3AntigravityProfile(home) : undefined;
+    if (!previous || (previous.signIn === "gemini-cli" && signIn === "antigravity")) {
+      accounts.set(key, { home, email, credential, signIn, profile });
+    } else if (profile) {
+      previous.profile ??= profile;
+    }
   };
   for (const home of homes) {
     // The Antigravity sign-in is read first: it is the one a current subscription uses, and an older Gemini CLI
@@ -282,7 +302,7 @@ export function scanGeminiHomes(homes: string[]): GeminiHomeScan {
     }
     add(home, email, credential, "gemini-cli");
   }
-  return { accounts, refusals };
+  return { accounts: [...accounts.values()], refusals };
 }
 
 /** True when the stored token is expired, about to be, or carries no deadline. */

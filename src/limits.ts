@@ -552,7 +552,7 @@ export function normalizeCodexLimits(input: unknown): CodexLimitAccount[] {
       email: emailValue.trim(),
       plan: titleCase(typeof usage.loginMethod === "string" ? usage.loginMethod : "unknown"),
       organization: typeof usage.accountOrganization === "string" ? usage.accountOrganization : undefined,
-      profile: (provider === "claude" || provider === "codex") && typeof usage.profile === "string" && /^[a-z0-9][a-z0-9-]{0,31}$/.test(usage.profile)
+      profile: (provider === "claude" || provider === "codex" || provider === "gemini") && typeof usage.profile === "string" && /^[a-z0-9][a-z0-9-]{0,31}$/.test(usage.profile)
         ? usage.profile : undefined,
       quotaPool: provider === "codex" ? normalizeQuotaPool(usage.quotaPool) : undefined,
       updatedAt,
@@ -629,13 +629,24 @@ export function normalizeCodexLimits(input: unknown): CodexLimitAccount[] {
       .sort((a, b) => profileRank(a.profile) - profileRank(b.profile)
         || (a.profile ?? "").localeCompare(b.profile ?? "")
         || a.email.localeCompare(b.email));
+    const reservedGeminiSlots = new Set(group.map((account) => GEMINI_PROFILES.indexOf(account.profile ?? "")));
+    let nextGeminiSlot = 0;
     for (const [index, account] of group.entries()) {
-      account.order = index;
+      let order = index;
+      if (provider === "gemini") {
+        const slot = GEMINI_PROFILES.indexOf(account.profile ?? "");
+        if (slot >= 0) order = slot;
+        else {
+          while (reservedGeminiSlots.has(nextGeminiSlot)) nextGeminiSlot++;
+          order = nextGeminiSlot++;
+        }
+      }
+      account.order = order;
       // A named profile is its own label (`~/.claude-tertiary` → "Claude Tertiary", `~/.codex-secondary` → "Codex Secondary"), so adding an
       // account never renumbers the others. Accounts without one keep the positional label.
       const suffix = account.profile
         ? ` ${titleCase(account.profile.replace(/-/g, " "))}`
-        : group.length === 1 ? "" : index === 0 ? " Primary" : index === 1 ? " Secondary" : ` ${index + 1}`;
+        : group.length === 1 ? "" : order === 0 ? " Primary" : order === 1 ? " Secondary" : ` ${order + 1}`;
       account.name = `${providerLabel(provider)}${suffix}`;
     }
   }
@@ -668,6 +679,7 @@ function leftPercent(window?: LimitWindow): number | undefined {
 // Claude profiles named after their position sort in that order; any other named profile follows them,
 // and an account whose collector reported no profile comes last.
 const PROFILE_RANK = ["primary", "secondary", "tertiary"];
+const GEMINI_PROFILES = ["primary", "secondary"];
 function profileRank(profile: string | undefined): number {
   if (profile === undefined) return PROFILE_RANK.length + 1;
   const rank = PROFILE_RANK.indexOf(profile);

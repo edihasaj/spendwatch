@@ -331,15 +331,19 @@ describe("Gemini credential file", () => {
     const saved = process.env.SPENDWATCH_GATEWAY_STATE;
     delete process.env.SPENDWATCH_GATEWAY_STATE;
     try {
+      const discovered = geminiCredentialHomes(view(), "/Users/example");
+      const [primary, secondary] = discovered.filter((home) => home.endsWith("/antigravity-acp"));
+      expect(primary).toBeDefined();
+      expect(secondary).toBeDefined();
       expect(geminiCredentialHomes(view(), "/Users/example")).toEqual([
-        "/srv/gemini-home", "/etc/gateway/.state/gemini-home", "/Users/example"]);
+        "/srv/gemini-home", "/etc/gateway/.state/gemini-home", primary!, secondary!, "/Users/example"]);
       // One login reached two ways is still one account.
       expect(geminiCredentialHomes(
         view({ geminiHomes: new Map([["gemini", "/Users/example"]]) }), "/Users/example")).toEqual([
-        "/Users/example", "/etc/gateway/.state/gemini-home"]);
+        "/Users/example", "/etc/gateway/.state/gemini-home", primary!, secondary!]);
       // With no gateway config there is no state default to guess at.
       expect(geminiCredentialHomes(view({ found: false, geminiHomes: undefined }), "/Users/example"))
-        .toEqual(["/Users/example"]);
+        .toEqual([primary!, secondary!, "/Users/example"]);
     } finally {
       if (saved === undefined) delete process.env.SPENDWATCH_GATEWAY_STATE;
       else process.env.SPENDWATCH_GATEWAY_STATE = saved;

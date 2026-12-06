@@ -2,12 +2,13 @@
 // These tests run the whole read against a local fake of Code Assist and a fake `agy`, and check the two properties
 // that matter: the gateway's sign-in file is never written, and the disposable home `agy` refreshes in is removed.
 import { afterAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { provisionStubKeychain, releaseStubKeychain, stubKeychainDirectory } from "../src/antigravity-keychain";
 import { join } from "node:path";
 import { currentGeminiCapacity, type GeminiReadFailure } from "../src/gemini-capacity";
 import { antigravityUserAgent } from "../src/antigravity-capacity";
-import { scanGeminiHomes } from "../src/gemini-credential";
+import { geminiCredentialHomes, scanGeminiHomes } from "../src/gemini-credential";
 import { antigravityWeeklyCapped, geminiQuotaFromAntigravityModels, geminiQuotaFromRows, geminiWeekSummary, updateGeminiWeek } from "../src/gemini-quota";
 import { carrySnapshot, pollKey, sanitizePollSnapshot } from "../src/capacity-poll";
 import { normalizeCodexLimits, renderLimitsHtml } from "../src/limits";
@@ -234,6 +235,32 @@ describe("Antigravity sign-in", () => {
 });
 
 describe("Antigravity collect", () => {
+  test("the T3 secondary sign-in keeps its quota card label through refresh and polling", async () => {
+    const base = tempDir("t3-gemini-home-");
+    const id = createHash("sha256").update("antigravity-secondary").digest("hex");
+    const home = join(base, ".t3", "userdata", "providers", "antigravity", id, "antigravity-acp");
+    const email = "a-secondary@example.com";
+    const original = signIn(STORED_ACCESS, "2020-01-01T00:00:00Z", email);
+    const credential = join(home, "antigravity-oauth-token");
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    writeFileSync(credential, original, { mode: 0o600 });
+    expect(geminiCredentialHomes({ directory: base, found: false, stateDirectory: "", authDirectories: new Map() }, base))
+      .toContain(home);
+    const gateway = antigravityHome("2099-01-01T00:00:00Z", email);
+    expect(scanGeminiHomes([gateway, home]).accounts.map(({ email, profile, home }) => ({ email, profile, home })))
+      .toEqual([{ email, profile: "secondary", home: gateway }]);
+    const agy = fakeAgy();
+    const google = fakeCodeAssist(REFRESHED_ACCESS);
+    const [reading] = await read(home, google.url, agy.command);
+    const snapshot = sanitizePollSnapshot(reading, pollKey("gemini", email), NOW);
+    expect(readFileSync(credential, "utf8")).toBe(original);
+    expect(normalizeCodexLimits([snapshot]).map(({ name }) => name)).toEqual(["Gemini Secondary"]);
+    const primary = { ...snapshot, account: "z-primary@example.com",
+      usage: { ...snapshot.usage, accountEmail: "z-primary@example.com", profile: undefined } };
+    expect(normalizeCodexLimits([snapshot, primary]).map(({ name, email }) => [name, email]))
+      .toEqual([["Gemini Primary", "z-primary@example.com"], ["Gemini Secondary", email]]);
+  });
+
   test("a live token reads both pools without running agy", async () => {
     const home = antigravityHome();
     const google = fakeCodeAssist(STORED_ACCESS);
