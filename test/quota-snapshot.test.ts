@@ -1,0 +1,73 @@
+import { describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { extractQuotaRows, writeQuotaSnapshot } from "../src/quota-snapshot";
+
+describe("quota-snapshot", () => {
+  test("extracts only redacted profile, remainingPercent, and updatedAt", () => {
+    const rows = extractQuotaRows([
+      {
+        account: "acct_secret",
+        usage: {
+          profile: "primary",
+          accountEmail: "secret@example.com",
+          updatedAt: "2026-12-06T23:30:00.000Z",
+          primary: { usedPercent: 25 },
+          secondary: { usedPercent: 60 },
+          tertiary: null,
+          credits: { balance: 42 },
+        },
+      },
+      {
+        usage: {
+          profile: "secondary",
+          updatedAt: "2026-12-06T23:30:00.000Z",
+          primary: { usedPercent: 0 },
+        },
+      },
+    ]);
+    expect(rows).toEqual([
+      { profile: "primary", remainingPercent: 40, updatedAt: "2026-12-06T23:30:00.000Z" },
+      { profile: "secondary", remainingPercent: 100, updatedAt: "2026-12-06T23:30:00.000Z" },
+    ]);
+  });
+
+  test("writes atomic per-provider file and skips empty results without clobbering", () => {
+    const dir = mkdtempSync(join(tmpdir(), "spendwatch-quota-snap-"));
+    try {
+      const written = writeQuotaSnapshot(
+        "gemini",
+        [
+          {
+            usage: {
+              profile: "secondary",
+              accountEmail: "private@example.com",
+              updatedAt: "2026-12-06T23:30:00.000Z",
+              primary: { usedPercent: 10 },
+            },
+          },
+        ],
+        { dir, now: Date.parse("2026-12-06T23:30:01.000Z") },
+      );
+      expect(written?.rows).toHaveLength(1);
+      const path = join(dir, "gemini.json");
+      expect(existsSync(path)).toBe(true);
+      const raw = readFileSync(path, "utf8");
+      expect(raw).not.toContain("private@example.com");
+      const parsed = JSON.parse(raw);
+      expect(parsed).toEqual({
+        version: 1,
+        provider: "gemini",
+        writtenAt: "2026-12-06T23:30:01.000Z",
+        rows: [{ profile: "secondary", remainingPercent: 90, updatedAt: "2026-12-06T23:30:00.000Z" }],
+      });
+
+      // Transient failure returning [] must keep the existing snapshot intact.
+      expect(writeQuotaSnapshot("gemini", [], { dir })).toBeUndefined();
+      expect(JSON.parse(readFileSync(path, "utf8")).rows).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -23,6 +23,7 @@ import { loadCapacityDashboard } from "./capacity-dashboard";
 import { exportCapacityHistory } from "./capacity-export";
 import { currentCodexCapacity } from "./capacity-current";
 import { currentClaudeCapacity } from "./claude-capacity";
+import { writeQuotaSnapshot, type QuotaSnapshotProvider } from "./quota-snapshot";
 import { attachBurnForecasts } from "./capacity-burn";
 import { writeSnapshot } from "./db";
 import { renderHistoryHtml } from "./history";
@@ -481,15 +482,25 @@ async function pushTest(a: Args): Promise<void> {
   if (result.sent === 0) process.exitCode = 69;
 }
 
+function persistQuotaSnapshot(provider: QuotaSnapshotProvider, entries: unknown[]): void {
+  try {
+    writeQuotaSnapshot(provider, entries);
+  } catch {
+    // Snapshot writes are best-effort and must never break capacity-current stdout.
+  }
+}
+
 async function currentCapacity(provider: CapacityProvider | undefined, local = false): Promise<unknown[]> {
   // Report why a read failed on stderr, keeping stdout the JSON contract. A
   // caller that only sees an empty array cannot tell "sign in again" from
   // "no Claude account here", which is how an expired token stayed hidden.
   if (provider === "claude") {
-    return currentClaudeCapacity(Date.now(), (failure) => {
+    const entries = await currentClaudeCapacity(Date.now(), (failure) => {
       const who = failure.email ? ` for ${failure.email}` : "";
       process.stderr.write(`claude capacity ${failure.reason}${who}: ${failure.message}\n`);
     });
+    persistQuotaSnapshot("claude", entries);
+    return entries;
   }
   if (provider === "gemini") {
     // Opt-in by presence: with no signed-in Gemini credential this returns an
@@ -497,7 +508,9 @@ async function currentCapacity(provider: CapacityProvider | undefined, local = f
     // The line itself is written by the collector's reporter, whose every part is
     // a fixed class, so the terminal never prints text this repo did not choose.
     const { currentGeminiCapacity, reportGeminiFailure } = await import("./gemini-capacity");
-    return currentGeminiCapacity(Date.now(), reportGeminiFailure);
+    const entries = await currentGeminiCapacity(Date.now(), reportGeminiFailure);
+    persistQuotaSnapshot("gemini", entries);
+    return entries;
   }
   if (local || provider === "qwen") {
     const { collectLocalCapacity, LOCAL_PROVIDERS } = await import("./local-capacity-current");
@@ -510,10 +523,12 @@ async function currentCapacity(provider: CapacityProvider | undefined, local = f
     return result ? [result] : [];
   }
   if (provider && provider !== "codex") throw new Error("capacity-current supports codex, claude, gemini, openrouter, qwen, or local");
-  return currentCodexCapacity(Date.now(), (failure) => {
+  const entries = await currentCodexCapacity(Date.now(), (failure) => {
     const who = failure.email ? ` for ${failure.email}` : "";
     process.stderr.write(`codex capacity ${failure.reason}${who}: ${failure.message}\n`);
   });
+  persistQuotaSnapshot("codex", entries);
+  return entries;
 }
 
 async function capacityHistoryExport(a: Args) {
