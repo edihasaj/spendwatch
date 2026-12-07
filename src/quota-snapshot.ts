@@ -17,10 +17,17 @@ import { join } from "node:path";
 
 export type QuotaSnapshotProvider = "codex" | "claude" | "gemini";
 
+export interface QuotaPaceWindow {
+  usedPercent: number;
+  windowMinutes: number;
+  resetsAt: string;
+}
+
 export interface QuotaSnapshotRow {
   profile: string;
   remainingPercent: number;
   updatedAt: string;
+  paceWindow?: QuotaPaceWindow;
 }
 
 export interface QuotaSnapshotFile {
@@ -55,6 +62,26 @@ function remainingPercentOf(usage: Record<string, unknown>): number | undefined 
   return Math.max(0, Math.min(100, 100 - Math.max(...used)));
 }
 
+function extractPaceWindow(usage: Record<string, unknown>): QuotaPaceWindow | undefined {
+  let best: QuotaPaceWindow | undefined;
+  for (const name of USAGE_WINDOWS) {
+    const window = usage[name];
+    if (!window || typeof window !== "object") continue;
+    const record = window as Record<string, unknown>;
+    const usedPercent = asNumber(record.usedPercent);
+    const windowMinutes = asNumber(record.windowMinutes);
+    const resetsAt = typeof record.resetsAt === "string" ? record.resetsAt.trim() : "";
+    if (usedPercent === undefined || windowMinutes === undefined || windowMinutes <= 0 || !resetsAt) continue;
+    const candidate: QuotaPaceWindow = {
+      usedPercent: Math.max(0, Math.min(100, usedPercent)),
+      windowMinutes,
+      resetsAt,
+    };
+    if (!best || candidate.windowMinutes > best.windowMinutes) best = candidate;
+  }
+  return best;
+}
+
 export function extractQuotaRows(entries: readonly unknown[]): QuotaSnapshotRow[] {
   const byProfile = new Map<string, QuotaSnapshotRow>();
   for (const entry of entries) {
@@ -68,9 +95,29 @@ export function extractQuotaRows(entries: readonly unknown[]): QuotaSnapshotRow[
     if (!updatedAt) continue;
     const remainingPercent = remainingPercentOf(record);
     if (remainingPercent === undefined) continue;
-    byProfile.set(rawProfile, { profile: rawProfile, remainingPercent, updatedAt });
+    const paceWindow = extractPaceWindow(record);
+    byProfile.set(rawProfile, {
+      profile: rawProfile,
+      remainingPercent,
+      updatedAt,
+      ...(paceWindow ? { paceWindow } : {}),
+    });
   }
   return Array.from(byProfile.values());
+}
+
+function parsePaceWindow(raw: unknown): QuotaPaceWindow | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const record = raw as Record<string, unknown>;
+  const usedPercent = asNumber(record.usedPercent);
+  const windowMinutes = asNumber(record.windowMinutes);
+  const resetsAt = typeof record.resetsAt === "string" ? record.resetsAt.trim() : "";
+  if (usedPercent === undefined || windowMinutes === undefined || windowMinutes <= 0 || !resetsAt) return undefined;
+  return {
+    usedPercent: Math.max(0, Math.min(100, usedPercent)),
+    windowMinutes,
+    resetsAt,
+  };
 }
 
 function readExistingRows(path: string, provider: QuotaSnapshotProvider, nowMs: number): QuotaSnapshotRow[] {
@@ -88,7 +135,13 @@ function readExistingRows(path: string, provider: QuotaSnapshotProvider, nowMs: 
       if (!PROFILE_RE.test(profile) || !updatedAt || remainingPercent === undefined) continue;
       const ts = Date.parse(updatedAt);
       if (!Number.isFinite(ts) || nowMs - ts > PRIOR_ROW_RETENTION_MS) continue;
-      kept.push({ profile, remainingPercent: Math.max(0, Math.min(100, remainingPercent)), updatedAt });
+      const paceWindow = parsePaceWindow(row.paceWindow);
+      kept.push({
+        profile,
+        remainingPercent: Math.max(0, Math.min(100, remainingPercent)),
+        updatedAt,
+        ...(paceWindow ? { paceWindow } : {}),
+      });
     }
     return kept;
   } catch {

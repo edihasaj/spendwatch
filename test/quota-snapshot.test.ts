@@ -110,4 +110,26 @@ describe("quota-snapshot", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("extracts the longest pacing window (weekly over 5h) without leaking PII", () => {
+    const rows = extractQuotaRows([
+      {
+        usage: {
+          profile: "tertiary",
+          accountEmail: "secret@example.com",
+          updatedAt: "2026-12-06T23:30:00.000Z",
+          primary: { usedPercent: 7, windowMinutes: 300, resetsAt: "2026-12-07T04:30:00.000Z" },
+          secondary: { usedPercent: 37, windowMinutes: 10080, resetsAt: "2026-12-11T09:00:00.000Z" },
+        },
+      },
+    ]);
+    expect(rows).toEqual([
+      {
+        profile: "tertiary",
+        remainingPercent: 63,
+        updatedAt: "2026-12-06T23:30:00.000Z",
+        paceWindow: { usedPercent: 37, windowMinutes: 10080, resetsAt: "2026-12-11T09:00:00.000Z" },
+      },
+    ]);
+  });
 });
