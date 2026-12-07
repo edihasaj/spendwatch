@@ -1,15 +1,13 @@
 // GateFox's Gemini provider signs in through Antigravity CLI (`agy`), so the Gemini card is read from that sign-in.
-// These tests run the whole read against a local fake of Code Assist and a fake `agy`, and check the two properties
-// that matter: the gateway's sign-in file is never written, and the disposable home `agy` refreshes in is removed.
-import { afterAll, describe, expect, test } from "bun:test";
+// A fake agy provides official quota buckets while exercising disposable-home isolation.
+import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { provisionStubKeychain, releaseStubKeychain, stubKeychainDirectory } from "../src/antigravity-keychain";
 import { join } from "node:path";
 import { currentGeminiCapacity, type GeminiReadFailure } from "../src/gemini-capacity";
-import { antigravityUserAgent } from "../src/antigravity-capacity";
 import { geminiCredentialHomes, scanGeminiHomes } from "../src/gemini-credential";
-import { antigravityWeeklyCapped, geminiQuotaFromAntigravityModels, geminiQuotaFromRows, geminiWeekSummary, updateGeminiWeek } from "../src/gemini-quota";
+import { antigravityWeeklyCapped, geminiQuotaFromAntigravityUsage, geminiQuotaFromRows, geminiWeekSummary, updateGeminiWeek } from "../src/gemini-quota";
 import { carrySnapshot, pollKey, sanitizePollSnapshot } from "../src/capacity-poll";
 import { normalizeCodexLimits, renderLimitsHtml } from "../src/limits";
 import { geminiLimits } from "../src/gemini-capacity-card";
@@ -20,14 +18,21 @@ const STORED_ACCESS = "stored-antigravity-access";
 const STORED_REFRESH = "stored-antigravity-refresh";
 const REFRESHED_ACCESS = "refreshed-antigravity-access";
 
-const MODELS = {
-  "gemini-4-hydrogen-sonar": { quotaInfo: { remainingFraction: 0.8, resetTime: "2026-11-28T05:35:54Z" } },
-  "gemini-3-flash": { quotaInfo: { remainingFraction: 0.8, resetTime: "2026-11-28T05:35:54Z" } },
-  "gemini-3.1-flash-lite": { quotaInfo: { remainingFraction: 0.8, resetTime: "2026-11-28T05:35:54Z" } },
-  "gemini-3.1-flash-image": { quotaInfo: { remainingFraction: 0.8, resetTime: "2026-11-28T05:35:54Z" } },
-  "claude-opus-5-5-high": { quotaInfo: { remainingFraction: 1, resetTime: "2026-11-28T06:10:58Z" } },
-  "gpt-oss-120b-medium": { quotaInfo: { remainingFraction: 1, resetTime: "2026-11-28T06:10:58Z" } },
-  tab_flash_lite_preview: { quotaInfo: { remainingFraction: 1 } },
+const USAGE = {
+  status: "SUCCESS",
+  command: {
+    name: "usage",
+    data: { groups: [
+      { name: "Gemini Models", buckets: [
+        { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.94, reset_time: "2026-12-04T04:00:00Z" },
+        { id: "gemini-5h", window: "5h", remaining_fraction: 0.8, reset_time: "2026-11-28T05:35:54Z" },
+      ] },
+      { name: "Claude and GPT models", buckets: [
+        { id: "3p-weekly", window: "weekly", remaining_fraction: 1, reset_time: "1970-01-01T00:00:00Z" },
+        { id: "3p-5h", window: "5h", remaining_fraction: 1, reset_time: "1970-01-01T00:00:00Z" },
+      ] },
+    ] },
+  },
 };
 
 function signIn(access: string, expiry: string, email = "user@example.com"): string {
@@ -47,85 +52,67 @@ function antigravityHome(expiry = "2099-01-01T00:00:00Z", email = "user@example.
   return home;
 }
 
-/** A fake `agy` that refreshes (or, with `refresh` false, leaves) the sign-in in its HOME and logs that HOME. */
-function fakeAgy(refresh = true): { command: string; log: string } {
+function fakeAgy(failure = false): { command: string; log: string } {
   const folder = tempDir("fake-agy-");
   const log = join(folder, "homes.log");
   const command = join(folder, "agy");
-  const write = refresh
-    ? `printf '%s' '${signIn(REFRESHED_ACCESS, "2099-01-01T00:00:00Z")}' > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"`
-    : "true";
-  // Also records the stub keychain folder's mode, so a test can see the read-only keychain was there while agy ran.
-  writeFileSync(command, `#!/bin/sh\necho "$HOME $1" >> '${log}'\nstat -f '%Lp' "$HOME/Library/Keychains" >> '${log}.keychain' 2>/dev/null || echo none >> '${log}.keychain'\n${write}\n`);
+  const output = failure ? "printf 'Please sign in' >&2; exit 1" : `printf '%s' '${JSON.stringify(USAGE)}'`;
+  writeFileSync(command, `#!/bin/sh
+printf '%s %s %s\n' "$HOME" "$1" "$2" > '${log}'
+`
+    + `test "$AGY_ACP_FORCE_FILE_STORAGE" = 1 && test "$AGY_CLI_DISABLE_AUTO_UPDATE" = true || exit 2
+`
+    + `test -f "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" || exit 3
+`
+    + `printf '%s' '${signIn(REFRESHED_ACCESS, "2099-01-01T00:00:00Z")}' > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+`
+    + `${output}
+`);
   chmodSync(command, 0o755);
   return { command, log };
 }
 
-interface Call { path: string; body: unknown; auth: string; agent: string }
-const servers: Array<{ stop(force?: boolean): void }> = [];
-afterAll(() => { for (const server of servers) server.stop(true); });
-
-function fakeCodeAssist(acceptOnly?: string): { url: string; calls: Call[] } {
-  const calls: Call[] = [];
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    async fetch(request) {
-      const path = new URL(request.url).pathname;
-      const auth = request.headers.get("authorization") ?? "";
-      calls.push({ path, body: await request.json().catch(() => undefined), auth, agent: request.headers.get("user-agent") ?? "" });
-      if (acceptOnly && auth !== `Bearer ${acceptOnly}`) return Response.json({ error: {} }, { status: 401 });
-      if (path.endsWith(":loadCodeAssist")) {
-        return Response.json({
-          cloudaicompanionProject: "gentle-river-abc12",
-          currentTier: { id: "free-tier", name: "Antigravity" },
-          paidTier: { id: "g1-ultra-lite-tier", name: "Google AI Ultra" },
-        });
-      }
-      if (path.endsWith(":fetchAvailableModels")) return Response.json({ models: MODELS, defaultAgentModelId: "x" });
-      return new Response("not found", { status: 404 });
-    },
-  });
-  servers.push(server);
-  return { url: `http://127.0.0.1:${server.port}`, calls };
-}
-
-async function read(home: string, url: string, command: string, failures: GeminiReadFailure[] = []) {
+async function read(home: string, command: string, failures: GeminiReadFailure[] = []) {
   process.env.SPENDWATCH_CAPACITY_CACHE = join(tempDir("antigravity-poll-"), "capacity-poll.db");
   return currentGeminiCapacity(NOW, (failure) => failures.push(failure), {
-    homes: [home], codeAssistBaseUrl: url, antigravityCommand: command, coordinator: "",
+    homes: [home], antigravityCommand: command, coordinator: "",
   });
 }
 
 describe("Antigravity quota pools", () => {
-  test("folds every model into its pool and skips internal models", () => {
-    const quota = geminiQuotaFromAntigravityModels(MODELS, NOW)!;
-    expect(quota.rows.map((row) => [row.label, row.usedPercent, row.windowMinutes, row.models.length]))
-      .toEqual([["Gemini models", 20, 300, 4], ["Claude & GPT models", 0, 300, 2]]);
-    expect(quota.headline?.family).toBe("antigravity-gemini");
+  test("keeps both real windows per pool and removes epoch resets", () => {
+    const quota = geminiQuotaFromAntigravityUsage(USAGE, NOW)!;
+    expect(quota.rows.map((row) => [row.family, row.antigravityWindow, row.usedPercent, row.windowMinutes, row.resetsAt]))
+      .toEqual([
+        ["antigravity-gemini", "5h", 20, 300, "2026-11-28T05:35:54.000Z"],
+        ["antigravity-gemini", "weekly", 6, 10080, "2026-12-04T04:00:00.000Z"],
+        ["antigravity-partner", "5h", 0, 300, undefined],
+        ["antigravity-partner", "weekly", 0, 10080, undefined],
+      ]);
     expect(quota.primary).toEqual({ usedPercent: 20, windowMinutes: 300, resetsAt: "2026-11-28T05:35:54.000Z" });
-    expect(quota.secondary?.resetsAt).toBe("2026-11-28T06:10:58.000Z");
-    // A cached snapshot of these rows survives the dashboard's re-validation.
-    expect(geminiQuotaFromRows(quota.rows)?.rows.map((row) => row.label)).toEqual(["Gemini models", "Claude & GPT models"]);
+    expect(geminiQuotaFromRows(quota.rows)?.rows).toEqual(quota.rows);
+    expect(geminiQuotaFromAntigravityUsage([], NOW)).toBeUndefined();
   });
 
-  test("a pool reads at its tightest model, and bad figures are dropped", () => {
-    const quota = geminiQuotaFromAntigravityModels({
-      "gemini-a": { quotaInfo: { remainingFraction: 0.9, resetTime: "2026-11-28T05:00:00Z" } },
-      "gemini-b": { quotaInfo: { remainingFraction: 0.4, resetTime: "2026-11-28T05:00:00Z" } },
-      "gemini-c": { quotaInfo: { remainingFraction: "nope", resetTime: "2026-11-28T05:00:00Z" } },
-      "claude-x": { quotaInfo: { remainingFraction: 2, resetTime: "2026-11-28T05:00:00Z" } },
-    }, NOW)!;
-    expect(quota.rows.map((row) => [row.label, row.usedPercent, row.models])).toEqual([["Gemini models", 60, ["gemini-a", "gemini-b"]]]);
-    expect(geminiQuotaFromAntigravityModels([], NOW)).toBeUndefined();
+  test("keeps a weekly-only Starter reading and ignores unmeasured buckets", () => {
+    const reading = structuredClone(USAGE);
+    reading.command.data.groups = [{ name: "Gemini Models", buckets: [
+      { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.94, reset_time: "2026-12-04T04:00:00Z" },
+      { id: "gemini-5h", window: "5h", remaining_fraction: -1, reset_time: "" },
+      { id: "other-weekly", window: "weekly", remaining_fraction: 1, reset_time: "" },
+    ] }];
+    const quota = geminiQuotaFromAntigravityUsage(reading, NOW)!;
+    expect(quota.rows).toHaveLength(1);
+    expect(quota.primary?.windowMinutes).toBe(10080);
+    expect(quota.primary?.usedPercent).toBe(6);
   });
 });
 
 describe("Antigravity card", () => {
   test("an untouched pool says its timer has not started, and the row repeats no percentage", () => {
-    const untouched = geminiQuotaFromAntigravityModels({
-      "gemini-3-flash": { quotaInfo: { remainingFraction: 1, resetTime: "2026-11-28T06:00:00Z" } },
-    }, NOW)!;
+    const untouched = geminiQuotaFromRows([
+      { label: "x", family: "antigravity-gemini", models: ["gemini-3-flash"], usedPercent: 0, windowMinutes: 300, resetsAt: "2026-11-28T06:00:00Z" },
+    ])!;
     const card = geminiLimits({ gemini: untouched, updatedAt: new Date(NOW).toISOString() }, NOW);
     expect(card).toContain("100% left");
     expect(card).toContain("Timer starts on first use");
@@ -250,8 +237,7 @@ describe("Antigravity collect", () => {
     expect(scanGeminiHomes([gateway, home]).accounts.map(({ email, profile, home }) => ({ email, profile, home })))
       .toEqual([{ email, profile: "secondary", home: gateway }]);
     const agy = fakeAgy();
-    const google = fakeCodeAssist(REFRESHED_ACCESS);
-    const [reading] = await read(home, google.url, agy.command);
+    const [reading] = await read(home, agy.command);
     const snapshot = sanitizePollSnapshot(reading, pollKey("gemini", email), NOW);
     expect(readFileSync(credential, "utf8")).toBe(original);
     expect(normalizeCodexLimits([snapshot]).map(({ name }) => name)).toEqual(["Gemini Secondary"]);
@@ -261,75 +247,34 @@ describe("Antigravity collect", () => {
       .toEqual([["Gemini Primary", "z-primary@example.com"], ["Gemini Secondary", email]]);
   });
 
-  test("a live token reads both pools without running agy", async () => {
+  test("reads agy usage in an isolated home and renders the official windows", async () => {
     const home = antigravityHome();
-    const google = fakeCodeAssist(STORED_ACCESS);
-    const agy = fakeAgy();
-    const results = await read(home, google.url, agy.command);
-    expect(existsSync(agy.log)).toBe(false);
-    expect(google.calls.map((call) => call.path)).toEqual(["/v1internal:loadCodeAssist", "/v1internal:fetchAvailableModels"]);
-    expect(google.calls[0]!.body).toEqual({ metadata: { ideType: "ANTIGRAVITY", platform: "PLATFORM_UNSPECIFIED", pluginType: "GEMINI" } });
-    expect(google.calls[1]!.body).toEqual({ project: "gentle-river-abc12" });
-    expect(google.calls.every((call) => call.agent === antigravityUserAgent())).toBe(true);
-    expect(results).toHaveLength(1);
-    expect(results[0]!.account).toBe("user@example.com");
-    expect(results[0]!.usage.loginMethod).toBe("Google AI Ultra");
-    expect(results[0]!.usage.buckets.map((row) => row.label)).toEqual(["Gemini models", "Claude & GPT models"]);
-
-    const html = renderLimitsHtml(normalizeCodexLimits([results[0]!]), { generatedAt: NOW, nowMs: NOW });
-    expect(html).toContain("Gemini models");
-    expect(html).toContain("80% left");
-    expect(html).toContain("4 models");
-    // The two pools are two bars, like Codex or Claude windows: no group headings and no repeated rows.
-    expect(html).not.toContain('class="gemini-group"');
-    expect(html.match(/class="limit gemini-headline/g)).toHaveLength(2);
-    expect(html).toContain("Claude &amp; GPT models");
-    expect(html).toContain('data-reset="2026-11-28T05:35:54.000Z"');
-    expect(html).toContain("Timer starts on first use");
-    // The collector folded the reading into the week: one Gemini window at 20%.
-    expect(results[0]!.usage.week).toEqual({ "antigravity-gemini": [{ resetsAt: "2026-11-28T05:35:54.000Z", usedPercent: 20 }] });
-    expect(html).toContain("This week");
-    expect(html).toContain("Gemini 0.2 windows");
-    for (const secret of [STORED_ACCESS, STORED_REFRESH]) expect(html).not.toContain(secret);
-  });
-
-  test("an expired token is refreshed by agy in a disposable home that is then removed", async () => {
-    const home = antigravityHome("2026-11-27T18:53:37.228307+01:00");
     const tokenPath = join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
     const before = readFileSync(tokenPath, "utf8");
-    const google = fakeCodeAssist(REFRESHED_ACCESS);
     const agy = fakeAgy();
-    const results = await read(home, google.url, agy.command);
-    expect(results[0]?.usage.buckets).toHaveLength(2);
-    expect(google.calls.every((call) => call.auth === `Bearer ${REFRESHED_ACCESS}`)).toBe(true);
-    const [scratch, argument] = readFileSync(agy.log, "utf8").trim().split(" ");
-    expect(argument).toBe("models");
+    const [result] = await read(home, agy.command);
+    expect(result?.usage.buckets).toHaveLength(4);
+    expect(result?.usage.week).toEqual({ "antigravity-gemini": [{ resetsAt: "2026-11-28T05:35:54.000Z", usedPercent: 20 }] });
+    const [scratch, command, flag] = readFileSync(agy.log, "utf8").trim().split(" ");
+    expect([command, flag]).toEqual(["usage", "--json"]);
     expect(scratch!.startsWith("/tmp/spendwatch-agy-")).toBe(true);
     expect(existsSync(scratch!)).toBe(false);
-    // On macOS agy ran beside a read-only stub keychain, so its keychain save failed without macOS's dialog.
-    if (process.platform === "darwin") expect(readFileSync(`${agy.log}.keychain`, "utf8").trim()).toBe("500");
-    // The gateway's sign-in is untouched: Spendwatch never writes it.
     expect(readFileSync(tokenPath, "utf8")).toBe(before);
-    expect(JSON.stringify(results)).not.toContain(REFRESHED_ACCESS);
+    const html = renderLimitsHtml(normalizeCodexLimits([result!]), { generatedAt: NOW, nowMs: NOW });
+    expect(html).toContain("Gemini models · 5-hour");
+    expect(html).toContain("Gemini models · Weekly");
+    expect(html).toContain("80% left");
+    expect(html).toContain("94% left");
+    expect(html).toContain("Claude &amp; GPT models · Weekly");
+    expect(html).not.toContain("This week");
+    for (const secret of [STORED_ACCESS, STORED_REFRESH, REFRESHED_ACCESS]) expect(html).not.toContain(secret);
   });
 
-  test("a sign-in agy cannot refresh is reported as needing sign-in", async () => {
+  test("a sign-in agy cannot use is reported as needing sign-in", async () => {
     const home = antigravityHome("2026-11-27T00:00:00Z");
-    const google = fakeCodeAssist(REFRESHED_ACCESS);
     const failures: GeminiReadFailure[] = [];
-    const results = await read(home, google.url, fakeAgy(false).command, failures);
+    const results = await read(home, fakeAgy(true).command, failures);
     expect(results).toEqual([]);
-    expect(google.calls).toEqual([]);
-    expect(failures.map((failure) => [failure.email, failure.reason, failure.status])).toEqual([["user@example.com", "unauthenticated", 401]]);
-  });
-
-  test("a 401 on a token that looked live is retried once after a refresh", async () => {
-    const home = antigravityHome();
-    const google = fakeCodeAssist(REFRESHED_ACCESS);
-    const agy = fakeAgy();
-    const results = await read(home, google.url, agy.command);
-    expect(results).toHaveLength(1);
-    expect(google.calls.map((call) => call.auth)).toEqual([`Bearer ${STORED_ACCESS}`, `Bearer ${REFRESHED_ACCESS}`, `Bearer ${REFRESHED_ACCESS}`]);
-    expect(readFileSync(agy.log, "utf8").trim().split("\n")).toHaveLength(1);
+    expect(failures.map((failure) => [failure.email, failure.reason, failure.status])).toEqual([[ "user@example.com", "unauthenticated", 401 ]]);
   });
 });

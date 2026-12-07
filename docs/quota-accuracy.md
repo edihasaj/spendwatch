@@ -206,92 +206,32 @@ provider now signs in through it. Its sign-in is
 (`{token:{access_token, refresh_token, expiry}, id_token_email}`); with GateFox's
 default home that is `<state>/gemini-home`. A home holding it is read before the
 older `oauth_creds.json`, under the same descriptor checks, and the account is
-named by `id_token_email`. `retrieveUserQuota` refuses an Antigravity login, so
-`src/antigravity-capacity.ts` reads what Antigravity itself reads:
-`loadCodeAssist` with `ideType: "ANTIGRAVITY"` for the project and plan, then
-`fetchAvailableModels`, which answers each model's `quotaInfo.remainingFraction`
-and `resetTime`. Code Assist serves this only to an Antigravity client, so the
-User-Agent is `antigravity/spendwatch (<platform>; <arch>)`.
+named by `id_token_email`. Spendwatch runs the official Antigravity CLI's
+`agy usage --json` command to get the subscription's actual buckets. The
+older model-discovery endpoint can return full allowance for both pools even
+while the subscription has already spent quota.
 
-The collector also reads the T3 `antigravity` and `antigravity-secondary`
-instances in place. T3 stores each sign-in under
+The collector discovers the two named T3 provider profiles in place, under
 `~/.t3/userdata/providers/antigravity/<SHA-256 of instance ID>/antigravity-acp`.
-The instance names give the cards **Gemini Primary** and **Gemini Secondary**.
-When a GateFox home holds the same Antigravity login, its credential is used and
-the T3 instance still supplies the card's name. The same file ownership and
-permissions checks apply to both locations.
+T3 supplies the **Gemini Primary** and **Gemini Secondary** profile names.
+When a GateFox home holds the same login, its sign-in supplies the read and
+the T3 profile still supplies the name. On each collector, Spendwatch prefers
+the active T3-managed executable and otherwise looks for the standalone
+Antigravity CLI. The executable needs to support `usage` (1.5.22 or later).
+It runs once per coordinated account read with an owner-only copy of the
+sign-in in a disposable home. The original grant and settings are untouched.
 
-Antigravity reports two pools: every `gemini-*` id shares one, and the Claude
-and GPT models the plan also includes (`claude-*`, `gpt-*`) share another.
-GateFox serves Claude Opus 5.5, Claude Sonnet 5.5 and GPT-OSS 120B through its
-Gemini provider, so both pools are shown, each as its own bar like a Codex or
-Claude window: **Gemini models** (headline and `primary`) and **Claude & GPT
-models** (`secondary`). Each pool is read at its tightest model; ids with no
-reset, such as tab completion, are internal and skipped. A pool refills five
-hours after first use, so `windowMinutes` is 300. Until a pool is used, Google
-reports its reset as five hours from every read, so an untouched pool (0% used)
-says "Timer starts on first use" instead of a countdown that never moves.
+Antigravity can publish five-hour and weekly buckets for both **Gemini
+models** and **Claude & GPT models**. The Capacity card displays each bucket
+that the CLI reports. Starter accounts can report only a weekly Gemini bucket.
+An epoch reset marks a window with no running timer. The router's primary
+window is the most constrained Gemini bucket. An unavailable command or a
+missing quota response leaves the last valid reading to age normally.
 
-### Antigravity weekly usage
-
-Google applies a weekly limit on top of the five-hour windows but publishes no
-number, and the API reports only the current window. So the snapshot carries a
-seven-day ledger, `usage.week`: per pool, one entry per window (keyed by its
-reset instant, reads within two minutes of each other are the same window) with
-the highest used percentage any reading saw. `carryGeminiWeek` folds every
-reading into the ledger it inherits wherever the poll store already carries
-Claude's last known credits (the collector's read, the local cache, and the
-coordinator's `complete`), and windows that ended more than seven days before the
-reading are dropped. The card's **This week** line adds the windows up in full
-windows' worth ("Gemini 1.4 windows · Claude & GPT 0.3 windows").
-
-A pool that is fully spent while its reset sits more than five and a half hours
-away is held by the weekly limit, not the window: the bar says "Weekly limit
-reached" and counts down to that reset, and the ledger marks the window, so the
-weekly line reads "weekly limit hit" with the amount it took. After a week or two
-of use that amount is the account's real weekly allowance.
-
-A card with a single allowance is its headline alone, with no group heading and
-no repeated row. Where rows are listed, a group heading appears only above two or
-more rows, and the amount column stays empty unless Google reported an absolute
-amount, rather than repeating the percentage.
-
-`agy` ships its OAuth client without a usable secret, so an expired access token
-is refreshed the way GateFox refreshes it: `agy models` runs in a fresh 0700
-folder under `/tmp` holding a copy of the sign-in and the installation id, with
-only that folder as `HOME` and no Google variables. `models` only lists models
-and starts no conversation. The refreshed access token is read into memory, and
-the folder is deleted whatever happens. Google kept the same refresh grant across
-this refresh when checked on 28 November 2026, so discarding the copy never
-strands GateFox's login, and Spendwatch still never writes the gateway's file. A
-copy that comes back without a newer token is a sign-in problem (401), and no
-`agy` on PATH, in Homebrew or in `~/.local/bin` is `unavailable`. One read spends
-at most one refresh, ahead of expiry or after a 401.
-
-`agy` saves a refreshed token to the login keychain before the file, and the disposable home has no keychain, so
-macOS showed "A keychain cannot be found to store 'antigravity'" on every refresh, every five minutes on the collector
-Mac. The home now gets its own empty keychain, made its default and then read-only together with its folder
-(`src/antigravity-keychain.ts`): the save fails at once with no dialog and the token stays in the file this collector
-reads. The user's own keychains are never listed, read or changed, and the folder is made writable again before the
-home is removed.
-
-The manager capacity refresher polls `--provider gemini` only on a Mac whose
-GateFox state holds a Gemini sign-in, the way it polls OpenRouter only where its
-config is.
-
-A stored Gemini snapshot keeps its per-model rows, because those rows are the
-reading. A snapshot arrives from another machine's collector, so on every read
-each figure is checked again and the card's label is always re-derived from the
-family and the validated model ids — never taken from the stored string. A row
-that fails validation is dropped, and a snapshot with no usable row is rejected
-outright rather than rendered as an empty quota card.
-
-A failure leaves this collector as one of a fixed set of sentences. A message from
-SQLite, a coordinator transport or a fetch can quote a file path, a URL or part of
-a request, and a caller prints those lines on a terminal, so an unknown fault is
-reported as an unknown fault and nothing more. The account label that travels with
-a failure is held to an address shape first, since it also keys history and a poll
-reservation.
+The historic five-hour window ledger is kept independently of the official
+weekly bucket. Legacy snapshots remain readable, including their historical
+weekly-cap indication. Future weekly readings use the reported fraction and
+reset time directly.
 
 ## Local Qwen card
 

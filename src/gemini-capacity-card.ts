@@ -39,7 +39,8 @@ export interface GeminiCardAccount {
  * read. An untouched pool therefore has no reset worth counting down to.
  */
 function notStarted(row: GeminiQuotaRow): boolean {
-  return (row.family === "antigravity-gemini" || row.family === "antigravity-partner") && row.usedPercent === 0;
+  return (row.family === "antigravity-gemini" || row.family === "antigravity-partner")
+    && row.usedPercent === 0 && (!row.antigravityWindow || !row.resetsAt);
 }
 
 function resetSpan(row: GeminiQuotaRow, fallback: string): string {
@@ -65,7 +66,7 @@ function headlineBlock(row: GeminiQuotaRow, rows: GeminiQuotaRow[], updatedAt: s
     return `<section class="limit unreadable ${freshness}" title="This reading is no longer current">
     <div class="limit-head"><span>${esc(name)}</span><strong>${freshness === "expired" ? "Cycle ended" : "Not current"}</strong></div>
     <div class="track stale" role="img" aria-label="${esc(name)} is not current"><i style="width:${Math.min(100, Math.max(0, last))}%"></i></div>
-    <div class="limit-meta"><span>Last read ${last}% left</span><span title="${esc(models)}">${esc(summary)}</span></div>
+    <div class="limit-meta"><span>Last read ${last}% left</span>${summary ? `<span title="${esc(models)}">${esc(summary)}</span>` : ""}</div>
   </section>`;
   }
   const left = Math.round(100 - row.usedPercent);
@@ -79,7 +80,7 @@ function headlineBlock(row: GeminiQuotaRow, rows: GeminiQuotaRow[], updatedAt: s
   return `<section class="limit gemini-headline ${toneFor(left)}">
     <div class="limit-head"><span>${esc(name)}</span>${spent}</div>
     <div class="track" role="progressbar" aria-label="${esc(name)} remaining" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${left}"><i style="width:${Math.min(100, Math.max(0, left))}%"></i></div>
-    <div class="limit-meta">${resetSpan(row, "Resets on a Google schedule")}<span title="${esc(models)}">${esc(summary)}</span></div>
+    <div class="limit-meta">${resetSpan(row, "Resets on a Google schedule")}${summary ? `<span title="${esc(models)}">${esc(summary)}</span>` : ""}</div>
   </section>`;
 }
 
@@ -121,7 +122,7 @@ const POOL_NAME = { "antigravity-gemini": "Gemini", "antigravity-partner": "Clau
  * what the account actually spent; a pool that hit the weekly limit says so with the amount it took to get there.
  */
 function weekBlock(quota: GeminiQuota, nowMs: number): string {
-  if (!quota.week) return "";
+  if (!quota.week || quota.rows.some((row) => row.antigravityWindow === "weekly")) return "";
   const parts = (Object.keys(POOL_NAME) as Array<keyof typeof POOL_NAME>).flatMap((pool) => {
     const summary = geminiWeekSummary(quota.week?.[pool], nowMs);
     if (!summary.windows) return [];

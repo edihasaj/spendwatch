@@ -9,11 +9,13 @@ read_when:
 
 # Gemini reporting
 
-A Gemini turn reaches Spendwatch by one of two routes, and each is the whole
-record of its kind:
+A Gemini turn reaches Spendwatch from one of three sources:
 
 * A **direct `gemini` run** the user started leaves its own session records
   under `~/.gemini` (or a configured root). `src/gemini.ts` parses these.
+* A **direct `agy` run or T3 Antigravity turn** leaves a local conversation
+  SQLite store. The signed Spendwatch report job on each Mac reads those stores
+  alongside the other agent history.
 * A turn a **`gemini-subscription` provider** of the gateway served is recorded
   in a disposable home the gateway deletes when the session ends. Nothing
   survives there to parse: the gateway's month ledger
@@ -124,7 +126,8 @@ than the window. A WAL store whose log still needs replay cannot be opened
 read-only (no shared-memory file may be created), so that store is copied —
 with its log — into a `0700` `mkdtemp` directory under `/tmp`, the copy replays
 the log, and the copy is deleted whatever the read does. The original is never
-written.
+written. Only derived usage, account labels and session identifiers are exported
+to the central dashboard.
 
 **No ledger dedupe.** GateFox gateway turns run in disposable homes that are
 deleted with the session, so nothing parsed here can duplicate a gateway

@@ -26,6 +26,7 @@ export type GeminiModelFamily = "pro" | "flash" | "flash-lite" | "other" | "anti
 export interface GeminiQuotaRow {
   label: string;
   family: GeminiModelFamily;
+  antigravityWindow?: "5h" | "weekly";
   /** Every reported model id folded into this row, sorted. */
   models: string[];
   usedPercent: number;
@@ -84,6 +85,7 @@ const FAMILY_LABEL: Record<GeminiModelFamily, string> = {
  * so five hours is the cycle the pace and burn maths compare against.
  */
 export const ANTIGRAVITY_WINDOW_MINUTES = 300;
+const ANTIGRAVITY_WEEKLY_MINUTES = 7 * 24 * 60;
 
 // The CLI folds a model's version aliases onto one allowance rather than
 // rendering one line per released id (chunk-37D3S3FZ.js:406024-406032, with
@@ -192,7 +194,7 @@ function moreConstrained(a: GeminiQuotaRow, b: GeminiQuotaRow): number {
   const aReset = a.resetsAt ? Date.parse(a.resetsAt) : Number.POSITIVE_INFINITY;
   const bReset = b.resetsAt ? Date.parse(b.resetsAt) : Number.POSITIVE_INFINITY;
   if (aReset !== bReset) return aReset - bReset;
-  return a.models[0]!.localeCompare(b.models[0]!);
+  return (a.models[0] ?? "").localeCompare(b.models[0] ?? "");
 }
 
 /**
@@ -246,6 +248,7 @@ function windowOf(row: GeminiQuotaRow | undefined | null): CapacityWindow | null
  * they actually report. One rule here keeps the card and the text output alike.
  */
 export function geminiRowName(rows: GeminiQuotaRow[], row: GeminiQuotaRow): string {
+  if (row.antigravityWindow) return `${row.label} · ${row.antigravityWindow === "5h" ? "5-hour" : "Weekly"}`;
   return rows.some((other) => other !== row && other.family === row.family)
     ? row.models.join(", ")
     : row.label;
@@ -265,7 +268,7 @@ export function geminiQuotaFromBuckets(buckets: unknown, now = Date.now()): Gemi
 
 function rowsToQuota(rows: GeminiQuotaRow[]): GeminiQuota | undefined {
   if (!rows.length) return undefined;
-  const headline = rows.find((row) => row.family === "antigravity-gemini")
+  const headline = rows.filter((row) => row.family === "antigravity-gemini").sort(moreConstrained)[0]
     ?? rows.find((row) => row.family === "pro") ?? [...rows].sort(moreConstrained)[0]!;
   const flash = rows.filter((row) => row !== headline
     && (row.family === "antigravity-partner" || row.family === "flash" || row.family === "flash-lite")).sort(moreConstrained)[0];
@@ -293,12 +296,15 @@ export function normalizeGeminiRows(value: unknown, now = Date.now()): GeminiQuo
     const raw = item as Record<string, unknown>;
     const family = raw.family as GeminiModelFamily;
     if (!Object.hasOwn(FAMILY_ORDER, family ?? "")) continue;
-    if (!Array.isArray(raw.models) || !raw.models.length || raw.models.length > 32) continue;
+    const antigravityWindow = (family === "antigravity-gemini" || family === "antigravity-partner")
+      && (raw.antigravityWindow === "5h" || raw.antigravityWindow === "weekly") ? raw.antigravityWindow : undefined;
+    if (!Array.isArray(raw.models) || (!antigravityWindow && !raw.models.length) || raw.models.length > 32) continue;
     const models = raw.models.filter((model): model is string =>
       typeof model === "string" && MODEL_PATTERN.test(model));
     if (models.length !== raw.models.length) continue;
     const usedPercent = Number(raw.usedPercent);
-    const windowMinutes = Number(raw.windowMinutes);
+    const windowMinutes = antigravityWindow === "5h" ? ANTIGRAVITY_WINDOW_MINUTES
+      : antigravityWindow === "weekly" ? ANTIGRAVITY_WEEKLY_MINUTES : Number(raw.windowMinutes);
     if (!Number.isFinite(usedPercent) || usedPercent < 0 || usedPercent > 100) continue;
     if (!Number.isFinite(windowMinutes) || windowMinutes <= 0 || windowMinutes > 527_040) continue;
     // A stored duration would slide forward on every re-read, so a snapshot
@@ -317,6 +323,7 @@ export function normalizeGeminiRows(value: unknown, now = Date.now()): GeminiQuo
       // already holds to a safe alphabet.
       label: family === "other" ? models[0]! : FAMILY_LABEL[family],
       family,
+      ...(antigravityWindow ? { antigravityWindow } : {}),
       models,
       usedPercent,
       windowMinutes,
@@ -335,45 +342,34 @@ export function geminiQuotaFromRows(value: unknown): GeminiQuota | undefined {
   return rows ? rowsToQuota(rows) : undefined;
 }
 
-/** The pool an Antigravity model id is charged against, or undefined for an internal model such as tab completion. */
-export function antigravityPool(modelId: string): "antigravity-gemini" | "antigravity-partner" | undefined {
-  const id = modelId.toLowerCase();
-  if (id.startsWith("gemini-")) return "antigravity-gemini";
-  if (id.startsWith("claude-") || id.startsWith("gpt-")) return "antigravity-partner";
-  return undefined;
-}
-
-/**
- * Antigravity's `fetchAvailableModels` answer as the two pool rows the card shows: Gemini, and the Claude and GPT
- * models the plan also serves (GateFox offers Claude Opus and Sonnet and GPT-OSS through its Gemini provider).
- *
- * The answer maps each model id to its `quotaInfo` (`remainingFraction`, `resetTime`). Every model in a pool reports
- * the same figures, so a pool is read at its tightest model; ids with no reset (tab completion and the like) are
- * internal and skipped. The same validation as a Code Assist bucket applies to every figure.
- */
-export function geminiQuotaFromAntigravityModels(models: unknown, now = Date.now()): GeminiQuota | undefined {
-  if (!models || typeof models !== "object" || Array.isArray(models)) return undefined;
-  const pools = new Map<GeminiModelFamily, GeminiQuotaRow>();
-  for (const [modelId, value] of Object.entries(models as Record<string, unknown>).slice(0, 128)) {
-    if (!MODEL_PATTERN.test(modelId) || !value || typeof value !== "object") continue;
-    const family = antigravityPool(modelId);
-    if (!family) continue;
-    const info = (value as { quotaInfo?: unknown }).quotaInfo as RawBucket | undefined;
-    if (!info || typeof info !== "object") continue;
-    const fraction = fractionOf(info.remainingFraction);
-    const resetsAt = geminiResetFrom(info.resetTime, now);
-    if (fraction === undefined || !resetsAt) continue;
-    const row: GeminiQuotaRow = {
-      label: FAMILY_LABEL[family], family, models: [modelId], usedPercent: clampPercent(fraction),
-      windowMinutes: ANTIGRAVITY_WINDOW_MINUTES, resetsAt,
-    };
-    const current = pools.get(family);
-    if (!current) { pools.set(family, row); continue; }
-    const tightest = moreConstrained(current, row) <= 0 ? current : row;
-    pools.set(family, { ...tightest, models: [...new Set([...current.models, modelId])].sort().slice(0, 32) });
+/** Read official agy subscription buckets. Their IDs identify the pool and window. */
+export function geminiQuotaFromAntigravityUsage(value: unknown, now = Date.now()): GeminiQuota | undefined {
+  const reply = value as { status?: unknown; command?: { name?: unknown; data?: { groups?: unknown } } } | null;
+  const groups = reply?.command?.data?.groups;
+  if (reply?.status !== "SUCCESS" || reply.command?.name !== "usage" || !Array.isArray(groups)) return undefined;
+  const rows = new Map<string, GeminiQuotaRow>();
+  for (const group of groups.slice(0, 16)) {
+    if (!Array.isArray(group?.buckets)) continue;
+    for (const bucket of group.buckets.slice(0, 32)) {
+      if (typeof bucket?.id !== "string") continue;
+      const match = /^(gemini|3p)-(5h|weekly)$/.exec(bucket.id);
+      if (!match || match[2] !== bucket.window) continue;
+      const fraction = fractionOf(bucket.remaining_fraction);
+      if (fraction === undefined) continue;
+      const family = match[1] === "gemini" ? "antigravity-gemini" : "antigravity-partner";
+      const antigravityWindow = match[2] as "5h" | "weekly";
+      const reset = geminiResetFrom(bucket.reset_time, now);
+      const resetsAt = reset && Date.parse(reset) > 0 ? reset : undefined;
+      const row: GeminiQuotaRow = {
+        label: FAMILY_LABEL[family], family, antigravityWindow, models: [], usedPercent: clampPercent(fraction),
+        windowMinutes: antigravityWindow === "5h" ? ANTIGRAVITY_WINDOW_MINUTES : ANTIGRAVITY_WEEKLY_MINUTES,
+        ...(resetsAt ? { resetsAt } : {}),
+      };
+      const current = rows.get(bucket.id);
+      if (!current || moreConstrained(row, current) < 0) rows.set(bucket.id, row);
+    }
   }
-  const rows = [...pools.values()].sort((a, b) => FAMILY_ORDER[a.family] - FAMILY_ORDER[b.family]);
-  return rowsToQuota(rows);
+  return rowsToQuota([...rows.values()].sort((a, b) => FAMILY_ORDER[a.family] - FAMILY_ORDER[b.family] || a.windowMinutes - b.windowMinutes));
 }
 
 export type AntigravityPoolFamily = "antigravity-gemini" | "antigravity-partner";
@@ -400,8 +396,9 @@ const MAX_CYCLES = 64;
 /** Reset instants of one window can differ by a few seconds between reads. */
 const SAME_CYCLE_MS = 2 * 60_000;
 
-export function antigravityWeeklyCapped(row: Pick<GeminiQuotaRow, "family" | "usedPercent" | "resetsAt">, readAtMs: number): boolean {
+export function antigravityWeeklyCapped(row: Pick<GeminiQuotaRow, "family" | "usedPercent" | "resetsAt" | "antigravityWindow">, readAtMs: number): boolean {
   if (row.family !== "antigravity-gemini" && row.family !== "antigravity-partner") return false;
+  if (row.antigravityWindow) return row.antigravityWindow === "weekly" && row.usedPercent >= 100;
   const reset = row.resetsAt ? Date.parse(row.resetsAt) : Number.NaN;
   return row.usedPercent >= 100 && Number.isFinite(reset)
     && reset - readAtMs > ANTIGRAVITY_WINDOW_MINUTES * 60_000 + WEEKLY_CAP_SLACK_MS;
@@ -446,7 +443,7 @@ export function updateGeminiWeek(priors: Array<GeminiWeek | undefined>, rows: Ge
   };
   for (const prior of priors) for (const pool of POOLS) for (const cycle of prior?.[pool] ?? []) add(pool, cycle);
   for (const row of rows) {
-    if ((row.family !== "antigravity-gemini" && row.family !== "antigravity-partner") || row.usedPercent <= 0 || !row.resetsAt) continue;
+    if ((row.family !== "antigravity-gemini" && row.family !== "antigravity-partner") || row.antigravityWindow === "weekly" || row.usedPercent <= 0 || !row.resetsAt) continue;
     add(row.family, {
       resetsAt: row.resetsAt, usedPercent: row.usedPercent,
       ...(antigravityWeeklyCapped(row, readAtMs) ? { capped: true as const } : {}),

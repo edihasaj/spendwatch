@@ -347,8 +347,8 @@ async function accountCapacity(
   options: GeminiReadOptions,
 ): Promise<GeminiCapacityResult | undefined> {
   if (account.signIn === "antigravity") {
-    const { quota, tier } = await readAntigravityQuota(account, now, options);
-    const result = geminiCapacityResult(quota, { email: account.email, tier }, now);
+    const quota = await readAntigravityQuota(account, now, options);
+    const result = geminiCapacityResult(quota, { email: account.email }, now);
     if (result && account.profile) result.usage.profile = account.profile;
     return result;
   }
