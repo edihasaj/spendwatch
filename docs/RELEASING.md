@@ -25,9 +25,11 @@ trash "$tok"
 
 What it does:
 
-1. Pulls the running runtime image (from the Cloudflare API, not from a pin) and
-   compares its `/app/src` with `src/` at the checked-out commit. Nothing differs
-   means the release is already live and only the proof runs.
+1. Reads the running revision from the protected health endpoint, pulls the
+   runtime digest pinned in the Worker's production config, and compares its
+   `/app/src` with `src/` at the checked-out commit. The container applications
+   API can retain the original image name after a Worker release. Nothing
+   differs means the release is already live and only the proof runs.
 2. Refuses unless the image's source manifest reproduces the `release.ts` pin in
    the manager repo, and refuses to overlay more than `--max-files` (default 5)
    differing files or any deletion. This stops unreleased `master` changes from

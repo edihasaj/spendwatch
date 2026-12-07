@@ -13,11 +13,13 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.request
@@ -100,11 +102,33 @@ class Docker:
             fail("could not pull " + image)
 
     def extract(self, image: str, destination: Path) -> None:
-        container = self.run("create", "--platform", "linux/amd64", image).stdout.strip()
+        created = self.run("create", "--platform", "linux/amd64", image, "/bin/true")
+        if created.returncode:
+            fail("could not create a temporary container from the running image")
+        container = created.stdout.strip()
         try:
-            for source, target in (("/app/src", "src"), (f"/app/{MANIFEST}", MANIFEST)):
-                if self.run("cp", f"{container}:{source}", str(destination / target)).returncode:
-                    fail("could not read " + source)
+            for source in ("src", MANIFEST):
+                copied = subprocess.run(
+                    ["docker", "cp", f"{container}:/app/{source}", "-"], env=self.env, capture_output=True,
+                )
+                if copied.returncode:
+                    fail(f"could not read /app/{source}")
+                with tarfile.open(fileobj=io.BytesIO(copied.stdout)) as archive:
+                    for member in archive:
+                        path = Path(member.name)
+                        if path.is_absolute() or ".." in path.parts or path.parts[0] != source:
+                            fail("unexpected path in image source archive")
+                        if member.isdir():
+                            continue
+                        if not member.isfile():
+                            fail("unexpected link in image source archive")
+                        handle = archive.extractfile(member)
+                        if handle is None:
+                            fail("unreadable file in image source archive")
+                        target = destination / path
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        with handle, target.open("wb") as output:
+                            shutil.copyfileobj(handle, output)
         finally:
             self.run("rm", container)
 
@@ -142,6 +166,22 @@ def control(operation: str) -> dict:
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
+def configured_runtime_image() -> str:
+    config = json.loads(WRANGLER_CONFIG.read_text())
+    images = [container["image"] for container in config["containers"]
+              if container["class_name"] == "SpendwatchRuntime"]
+    if len(images) != 1 or not images[0].startswith(f"{REGISTRY}@sha256:"):
+        fail("production Worker config has no pinned Spendwatch runtime image")
+    return images[0]
+
+
+def serving_revision() -> str:
+    runtime = control("status").get("runtime", {})
+    if not runtime.get("ready"):
+        fail("production runtime is not ready")
+    return runtime.get("revision", "")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--token-file", type=Path, required=True)
@@ -155,8 +195,13 @@ def main() -> None:
     if run(["git", "merge-base", "--is-ancestor", "HEAD", "origin/master"], cwd=REPO).returncode:
         fail("HEAD is not contained in origin/master")
     cf = Cloudflare(options.token_file)
-    runtime_app = cf.application("spendwatch-eu-spendwatchruntime")
-    base = runtime_app["configuration"]["image"]
+    expected_revision = release_pin()
+    if serving_revision() != expected_revision:
+        fail("the serving runtime does not match the release.ts pin")
+    # Cloudflare's applications API can report the original image even when
+    # the Worker is serving a later digest. Use the Worker's pinned image and
+    # independently match its manifest to the currently serving revision.
+    base = configured_runtime_image()
     work = Path(tempfile.mkdtemp(prefix="spendwatch-release-", dir="/tmp"))
     docker = Docker(cf, push=not options.dry_run)
     try:
@@ -168,7 +213,7 @@ def main() -> None:
         head.mkdir()
         subprocess.run(f"git archive {sha} src | tar -x -C {head}", shell=True, cwd=REPO, check=True)
         manifest = json.loads((live / MANIFEST).read_text())
-        if revision(manifest) != release_pin():
+        if revision(manifest) != expected_revision:
             fail("running image manifest does not match the release.ts pin")
         live_src, head_src = tree(live / "src"), tree(head / "src")
         changed = sorted(k for k in live_src.keys() | head_src.keys() if live_src.get(k) != head_src.get(k))
@@ -187,7 +232,7 @@ def main() -> None:
         rollout = cf.rollout(app)
         ok = (status.get("ready") and status.get("revision") == pin and "error" not in verify
               and rollout["status"] == "completed")
-        receipt.update(ok=bool(ok), live_revision=status.get("revision"), pin=pin, image=app["configuration"]["image"],
+        receipt.update(ok=bool(ok), live_revision=status.get("revision"), pin=pin, image=receipt.get("runtime_image", base),
                        rollout=rollout["id"], rollout_status=rollout["status"], routes=verify.get("routes"))
         print(json.dumps(receipt))
         sys.exit(0 if ok else 1)
@@ -198,6 +243,7 @@ def main() -> None:
 
 def deploy(cf: Cloudflare, docker: Docker, work: Path, base: str, manifest: dict[str, str],
            changed: list[str], head: Path) -> dict:
+    revision_before_overlay = revision(manifest)
     overlay = work / "ctx/overlay"
     for name in changed:
         target = overlay / "src" / name
@@ -220,6 +266,8 @@ def deploy(cf: Cloudflare, docker: Docker, work: Path, base: str, manifest: dict
         if built.returncode:
             fail("image build failed: " + (built.stderr.strip().splitlines() or [""])[-1][:200])
     runtime_digest, validator_digest = docker.push(tag), docker.push(validator_tag)
+    if configured_runtime_image() != base or serving_revision() != revision_before_overlay or release_pin() != revision_before_overlay:
+        fail("production changed while images were building; rerun the release from the new live revision")
     config = json.loads(WRANGLER_CONFIG.read_text())
     backup = WRANGLER_CONFIG.with_name(WRANGLER_CONFIG.name.replace(".private.json", f".before-{new_revision[:8]}.private.json"))
     shutil.copy2(WRANGLER_CONFIG, backup)
