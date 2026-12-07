@@ -23,8 +23,8 @@ export function renderCapacityPlan(plan: AccountUtilizationPlan): string {
     : window.remainingToTargetPercent <= 0
       ? "Target banked"
       : `${window.requiredRate.toFixed(window.requiredRate < 10 ? 1 : 0)} pts / ${window.rateUnit}`;
-  return `<details class="capacity-plan action-${plan.action}" data-utilization-key="${esc(`${plan.provider}:${plan.account.toLowerCase()}`)}">
-    <summary><span class="plan-action">${actionLabel(plan)}</span><span class="plan-projection">${esc(projected)}</span></summary>
+  return `<details class="capacity-plan action-${plan.action}" data-utilization-key="${esc(`${plan.provider}:${plan.account.toLowerCase()}${plan.resourceKey ? `:${plan.resourceKey}` : ""}`)}">
+    <summary><span class="plan-action">${plan.resourceKey ? `${esc(plan.resource)} · ` : ""}${actionLabel(plan)}</span><span class="plan-projection">${esc(projected)}</span></summary>
     <div class="plan-body"><div class="plan-target">${esc(plan.resource)} · target ${UTILIZATION_TARGET_PERCENT}%${required ? `<strong>${esc(required)}</strong>` : ""}</div><p>${esc(plan.detail)}</p></div>
   </details>`;
 }

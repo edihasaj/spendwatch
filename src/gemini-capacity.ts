@@ -19,7 +19,7 @@ import {
   scanGeminiHomes,
   type GeminiAccount,
 } from "./gemini-credential";
-import { geminiQuotaFromBuckets, type GeminiQuotaRow } from "./gemini-quota";
+import { antigravityPlanLabel, geminiQuotaFromBuckets, type GeminiQuotaRow } from "./gemini-quota";
 import { installedGeminiOAuthClient, type GeminiOAuthClient } from "./gemini-oauth-client";
 import { GeminiReadError } from "./gemini-read-error";
 import { readAntigravityQuota, type AntigravityReadOptions } from "./antigravity-capacity";
@@ -347,8 +347,8 @@ async function accountCapacity(
   options: GeminiReadOptions,
 ): Promise<GeminiCapacityResult | undefined> {
   if (account.signIn === "antigravity") {
-    const quota = await readAntigravityQuota(account, now, options);
-    const result = geminiCapacityResult(quota, { email: account.email }, now);
+    const { quota, tier } = await readAntigravityQuota(account, now, options);
+    const result = geminiCapacityResult(quota, { email: account.email, tier: tier ?? antigravityPlanLabel(quota) }, now);
     if (result && account.profile) result.usage.profile = account.profile;
     return result;
   }

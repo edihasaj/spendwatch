@@ -342,6 +342,15 @@ export function geminiQuotaFromRows(value: unknown): GeminiQuota | undefined {
   return rows ? rowsToQuota(rows) : undefined;
 }
 
+/** Describe the observed entitlement when the CLI does not report a billing tier. */
+export function antigravityPlanLabel(quota: GeminiQuota): string | undefined {
+  const rows = quota.rows.filter(row => row.antigravityWindow);
+  if (!rows.length) return undefined;
+  if (rows.some(row => row.family === "antigravity-partner")) return "Antigravity · Dual pool";
+  if (rows.every(row => row.antigravityWindow === "weekly")) return "Antigravity · Weekly only";
+  return "Antigravity · Gemini";
+}
+
 /** Read official agy subscription buckets. Their IDs identify the pool and window. */
 export function geminiQuotaFromAntigravityUsage(value: unknown, now = Date.now()): GeminiQuota | undefined {
   const reply = value as { status?: unknown; command?: { name?: unknown; data?: { groups?: unknown } } } | null;

@@ -7,7 +7,7 @@ import { provisionStubKeychain, releaseStubKeychain, stubKeychainDirectory } fro
 import { join } from "node:path";
 import { currentGeminiCapacity, type GeminiReadFailure } from "../src/gemini-capacity";
 import { geminiCredentialHomes, scanGeminiHomes } from "../src/gemini-credential";
-import { antigravityWeeklyCapped, geminiQuotaFromAntigravityUsage, geminiQuotaFromRows, geminiWeekSummary, updateGeminiWeek } from "../src/gemini-quota";
+import { antigravityPlanLabel, antigravityWeeklyCapped, geminiQuotaFromAntigravityUsage, geminiQuotaFromRows, geminiWeekSummary, updateGeminiWeek } from "../src/gemini-quota";
 import { carrySnapshot, pollKey, sanitizePollSnapshot } from "../src/capacity-poll";
 import { normalizeCodexLimits, renderLimitsHtml } from "../src/limits";
 import { geminiLimits } from "../src/gemini-capacity-card";
@@ -72,10 +72,18 @@ printf '%s %s %s\n' "$HOME" "$1" "$2" > '${log}'
   return { command, log };
 }
 
-async function read(home: string, command: string, failures: GeminiReadFailure[] = []) {
+async function read(home: string, command: string, failures: GeminiReadFailure[] = [], tier?: string) {
   process.env.SPENDWATCH_CAPACITY_CACHE = join(tempDir("antigravity-poll-"), "capacity-poll.db");
   return currentGeminiCapacity(NOW, (failure) => failures.push(failure), {
     homes: [home], antigravityCommand: command, coordinator: "",
+    fetch: (async (url, init) => {
+      expect(String(url)).toBe("https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist");
+      expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${REFRESHED_ACCESS}`);
+      expect(JSON.parse(String(init?.body)).metadata.ideType).toBe("ANTIGRAVITY");
+      return tier
+        ? Response.json({ paidTier: { name: tier }, currentTier: { name: "Antigravity" } })
+        : new Response(null, { status: 503 });
+    }) as typeof fetch,
   });
 }
 
@@ -89,6 +97,7 @@ describe("Antigravity quota pools", () => {
         ["antigravity-partner", "5h", 0, 300, undefined],
         ["antigravity-partner", "weekly", 0, 10080, undefined],
       ]);
+    expect(antigravityPlanLabel(quota)).toBe("Antigravity · Dual pool");
     expect(quota.primary).toEqual({ usedPercent: 20, windowMinutes: 300, resetsAt: "2026-11-28T05:35:54.000Z" });
     expect(geminiQuotaFromRows(quota.rows)?.rows).toEqual(quota.rows);
     expect(geminiQuotaFromAntigravityUsage([], NOW)).toBeUndefined();
@@ -103,6 +112,7 @@ describe("Antigravity quota pools", () => {
     ] }];
     const quota = geminiQuotaFromAntigravityUsage(reading, NOW)!;
     expect(quota.rows).toHaveLength(1);
+    expect(antigravityPlanLabel(quota)).toBe("Antigravity · Weekly only");
     expect(quota.primary?.windowMinutes).toBe(10080);
     expect(quota.primary?.usedPercent).toBe(6);
   });
@@ -254,6 +264,7 @@ describe("Antigravity collect", () => {
     const agy = fakeAgy();
     const [result] = await read(home, agy.command);
     expect(result?.usage.buckets).toHaveLength(4);
+    expect(result?.usage.loginMethod).toBe("Antigravity · Dual pool");
     expect(result?.usage.week).toEqual({ "antigravity-gemini": [{ resetsAt: "2026-11-28T05:35:54.000Z", usedPercent: 20 }] });
     const [scratch, command, flag] = readFileSync(agy.log, "utf8").trim().split(" ");
     expect([command, flag]).toEqual(["usage", "--json"]);
@@ -262,12 +273,28 @@ describe("Antigravity collect", () => {
     expect(readFileSync(tokenPath, "utf8")).toBe(before);
     const html = renderLimitsHtml(normalizeCodexLimits([result!]), { generatedAt: NOW, nowMs: NOW });
     expect(html).toContain("Gemini models · 5-hour");
+    expect(html).toContain("Antigravity · Dual pool");
+    expect(html.match(/data-utilization-key=/g)).toHaveLength(4);
+    expect(html).toContain("100% available");
+    const old = { ...result!, usage: { ...result!.usage, loginMethod: undefined } };
+    expect(normalizeCodexLimits([old])[0]?.plan).toBe("Antigravity · Dual pool");
+    const named = { ...result!, usage: { ...result!.usage, loginMethod: "Google AI Ultra" } };
+    expect(normalizeCodexLimits([named])[0]?.plan).toBe("Google AI Ultra");
     expect(html).toContain("Gemini models · Weekly");
     expect(html).toContain("80% left");
     expect(html).toContain("94% left");
     expect(html).toContain("Claude &amp; GPT models · Weekly");
     expect(html).not.toContain("This week");
     for (const secret of [STORED_ACCESS, STORED_REFRESH, REFRESHED_ACCESS]) expect(html).not.toContain(secret);
+  });
+
+  test("restores the official paid tier without replacing the usage buckets", async () => {
+    for (const tier of ["Google AI Ultra", "Antigravity Starter Quota"]) {
+      const [result] = await read(antigravityHome(), fakeAgy().command, [], tier);
+      expect(result?.usage.loginMethod).toBe(tier);
+      expect(result?.usage.buckets).toHaveLength(4);
+      expect(normalizeCodexLimits([result])[0]?.plan).toBe(tier);
+    }
   });
 
   test("a sign-in agy cannot use is reported as needing sign-in", async () => {

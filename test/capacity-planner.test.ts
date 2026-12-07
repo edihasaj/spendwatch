@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { buildUtilizationPlans, planWindowUtilization } from "../src/capacity-planner";
+import { geminiQuotaFromRows } from "../src/gemini-quota";
 import type { CodexLimitAccount, LimitWindow } from "../src/limits";
 
 const reset = Date.parse("2026-08-18T00:00:00Z");
@@ -64,6 +65,29 @@ describe("90% capacity utilization planning", () => {
     expect(plan?.action).toBe("measure");
     expect(plan?.currentValue).toBe("Reading is not current");
     expect(plan?.detail).toContain("older than its cycle");
+  });
+
+  test("plans every official Gemini pool/window independently, including idle ones", () => {
+    const now = Date.parse("2026-08-15T00:00:00Z");
+    const rows = [
+      { family: "antigravity-gemini", antigravityWindow: "weekly", models: [], usedPercent: 40, resetsAt: new Date(reset).toISOString() },
+      { family: "antigravity-gemini", antigravityWindow: "5h", models: [], usedPercent: 20, resetsAt: new Date(now + 3 * 3600000).toISOString() },
+      { family: "antigravity-partner", antigravityWindow: "weekly", models: [], usedPercent: 0 },
+      { family: "antigravity-partner", antigravityWindow: "5h", models: [], usedPercent: 0 },
+    ];
+    const account: CodexLimitAccount = {
+      provider: "gemini", email: "gemini@example.com", plan: "Antigravity", devices: [],
+      updatedAt: new Date(now).toISOString(), gemini: geminiQuotaFromRows(rows),
+    };
+    const plans = buildUtilizationPlans([account], now);
+    expect(plans).toHaveLength(4);
+    expect(new Set(plans.map(plan => plan.resourceKey)).size).toBe(4);
+    expect(plans[0]?.window?.rateUnit).toBe("day");
+    expect(plans[1]?.window?.rateUnit).toBe("hour");
+    expect(plans[2]?.currentValue).toBe("100% available");
+    expect(plans[2]?.action).toBe("rebalance");
+    expect(buildUtilizationPlans([account], now + 8 * 60000).every(plan => plan.action === "measure")).toBe(true);
+    expect(buildUtilizationPlans([{ ...account, gemini: geminiQuotaFromRows(rows.slice(0, 1)) }], now)).toHaveLength(1);
   });
 
   test("plans only subscription-backed capacity", () => {

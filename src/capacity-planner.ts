@@ -1,6 +1,7 @@
 import { effectiveSourceHealth, type CapacitySourceHealth } from "./capacity-dashboard";
 import { predictWindow } from "./capacity-prediction";
 import { isWindowLive } from "./capacity-freshness";
+import { geminiRowName } from "./gemini-quota";
 import type { CapacityProvider, CodexLimitAccount, LimitWindow } from "./limits";
 
 export const UTILIZATION_TARGET_PERCENT = 90;
@@ -26,6 +27,7 @@ export interface AccountUtilizationPlan {
   provider: Exclude<CapacityProvider, "openrouter">;
   account: string;
   resource: string;
+  resourceKey?: string;
   action: UtilizationAction;
   confidence: UtilizationConfidence;
   window?: WindowUtilizationPlan;
@@ -117,6 +119,27 @@ export function buildUtilizationPlans(
   const plans: AccountUtilizationPlan[] = [];
   for (const account of accounts) {
     if (account.provider === "openrouter") continue;
+    if (account.provider === "gemini") {
+      const rows = account.gemini?.rows ?? [];
+      for (const row of rows.filter(row => row.antigravityWindow)) {
+        const resource = geminiRowName(rows, row);
+        const resourceKey = `${row.family}:${row.antigravityWindow}`;
+        const live = isWindowLive(row, account.updatedAt, nowMs);
+        const window = live ? planWindowUtilization(row, nowMs, targetPercent) : undefined;
+        const idle = live && row.usedPercent === 0 && !row.resetsAt;
+        plans.push({
+          provider: account.provider, account: account.email, resource, resourceKey,
+          action: window?.action ?? (idle ? "rebalance" : "measure"),
+          confidence: window?.confidence ?? (idle ? "early" : "unavailable"),
+          window,
+          currentValue: idle ? "100% available" : !live ? "Reading is not current" : "Reset unavailable",
+          detail: window ? windowDetail(window) : idle
+            ? "This allowance is unused. Route suitable work here; the timer starts on first use."
+            : "A current reading with a reset time is required to calculate utilization pace.",
+        });
+      }
+      continue;
+    }
     if ((account.provider === "codex" || account.provider === "claude") && account.weekly
       && isWindowLive(account.weekly, account.updatedAt, nowMs)) {
       const window = planWindowUtilization(account.weekly, nowMs, targetPercent);

@@ -224,6 +224,17 @@ sign-in in a disposable home. The original grant and settings are untouched.
 Antigravity can publish five-hour and weekly buckets for both **Gemini
 models** and **Claude & GPT models**. The Capacity card displays each bucket
 that the CLI reports. Starter accounts can report only a weekly Gemini bucket.
+The CLI does not return a billing tier name. After the usage command finishes,
+the collector uses its already-refreshed, isolated access token for
+`loadCodeAssist` with Antigravity metadata, preferring the reported paid tier
+name over the current tier. This request is best effort and never replaces
+the quota buckets. If no explicit tier is available,
+the card labels the observed entitlement (Dual pool, Weekly only, or Gemini)
+rather than claiming a specific Google AI subscription. Existing named tiers
+remain intact. Each official pool/window receives its own 90% utilization
+target and pace recommendation; untouched windows show available capacity
+without inventing a reset time. Stale and legacy nominal windows do not get
+live pace recommendations. Qwen is not included in this planner.
 An epoch reset marks a window with no running timer. The router's primary
 window is the most constrained Gemini bucket. An unavailable command or a
 missing quota response leaves the last valid reading to age normally.

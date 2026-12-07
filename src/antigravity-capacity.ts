@@ -13,6 +13,9 @@ const OUTPUT_LIMIT = 256 * 1024;
 export interface AntigravityReadOptions {
   /** Test-only path to the agy executable. */
   antigravityCommand?: string;
+  /** Test-only seams for the account metadata request. */
+  codeAssistBaseUrl?: string;
+  fetch?: typeof fetch;
 }
 
 function executable(path: string): boolean {
@@ -65,12 +68,38 @@ async function runUsage(command: string, scratch: string): Promise<{ code: numbe
   });
 }
 
+/** The usage command does not include the billing tier. Use its refreshed grant
+ * for the same Antigravity account metadata lookup as the previous collector.
+ * This is best effort: metadata downtime must not erase valid quota readings.
+ */
+async function readTier(path: string, options: AntigravityReadOptions): Promise<string | undefined> {
+  try {
+    const token = JSON.parse(readFileSync(path, "utf8"))?.token?.access_token;
+    if (typeof token !== "string" || !token) return undefined;
+    const base = (options.codeAssistBaseUrl ?? "https://cloudcode-pa.googleapis.com").replace(/\/+$/, "");
+    const response = await (options.fetch ?? fetch)(`${base}/v1internal:loadCodeAssist`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json",
+        "User-Agent": `antigravity/spendwatch (${process.platform}; ${process.arch})` },
+      body: JSON.stringify({ metadata: { ideType: "ANTIGRAVITY", platform: "PLATFORM_UNSPECIFIED", pluginType: "GEMINI" } }),
+      redirect: "error", signal: AbortSignal.timeout(5_000),
+    });
+    if (!response.ok) return undefined;
+    const data = await response.json() as { paidTier?: { name?: unknown }; currentTier?: { name?: unknown } };
+    for (const tier of [data?.paidTier, data?.currentTier]) {
+      const name = tier?.name;
+      if (typeof name === "string" && name.trim() && name.length <= 80) return name.trim();
+    }
+  } catch { /* quota remains usable; do not expose request errors or credentials */ }
+  return undefined;
+}
+
 /** Let agy use and refresh an isolated copy of this account's sign-in. */
 export async function readAntigravityQuota(
   account: GeminiAccount,
   now: number,
   options: AntigravityReadOptions = {},
-): Promise<GeminiQuota> {
+): Promise<{ quota: GeminiQuota; tier?: string }> {
   const command = options.antigravityCommand ?? findAntigravityCommand();
   if (!command) throw new GeminiReadError(503, account.email);
   const signIn = readAntigravitySignIn(account.home);
@@ -91,7 +120,7 @@ export async function readAntigravityQuota(
     try { output = JSON.parse(stdout); } catch { throw new GeminiReadError(502, account.email); }
     const quota = geminiQuotaFromAntigravityUsage(output, now);
     if (!quota) throw new GeminiReadError(502, account.email);
-    return quota;
+    return { quota, tier: await readTier(join(directory, "antigravity-oauth-token"), options) };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

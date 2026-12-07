@@ -12,7 +12,7 @@ import { compactDuration } from "./duration";
 import { normalizeLocalQwenCapacity } from "./local-capacity";
 import type { CapacityCloudCredits, CapacityExtraUsage, CapacityLastKnownCredits } from "./capacity-current";
 import { geminiLimits } from "./gemini-capacity-card";
-import { geminiQuotaFromRows, geminiRowName, sanitizeGeminiWeek, type GeminiQuota } from "./gemini-quota";
+import { antigravityPlanLabel, geminiQuotaFromRows, geminiRowName, sanitizeGeminiWeek, type GeminiQuota } from "./gemini-quota";
 import type {
   OpenRouterCapacity,
   OpenRouterHistory,
@@ -589,6 +589,7 @@ export function normalizeCodexLimits(input: unknown): CodexLimitAccount[] {
       const week = sanitizeGeminiWeek((usage as { week?: unknown }).week);
       if (week) gemini.week = week;
       account.gemini = gemini;
+      if (account.plan === "Unknown") account.plan = antigravityPlanLabel(gemini) ?? account.plan;
     }
     if (provider === "openrouter") {
       const openrouter = normalizeOpenRouter(result.openrouter);
@@ -952,7 +953,7 @@ function unreadableLimitBlock(
 }
 
 
-function accountCard(account: CodexLimitAccount, index: number, nowMs: number, plan?: AccountUtilizationPlan, newRow = false): string {
+function accountCard(account: CodexLimitAccount, index: number, nowMs: number, plans: AccountUtilizationPlan[] = [], newRow = false): string {
   const accountKey = `${account.provider}:${account.email.toLowerCase()}`;
   const name = account.name ?? (account.provider === "qwen" ? "Local Qwen" : account.provider === "lokai" ? account.email : providerLabel(account.provider));
   const provider = providerLabel(account.provider);
@@ -967,7 +968,7 @@ function accountCard(account: CodexLimitAccount, index: number, nowMs: number, p
     </header>
     <div class="account-credits">${credits}</div>
     <div class="limits">${providerLimits(account, nowMs)}</div>
-    ${plan ? renderCapacityPlan(plan) : ""}
+    ${plans.map(renderCapacityPlan).join("")}
   </article>`;
 }
 
@@ -1028,11 +1029,11 @@ export function renderLimitsHtml(
 ): string {
   const nowMs = opts.nowMs ?? opts.generatedAt;
   const generated = new Date(opts.generatedAt).toISOString();
-  const plans = new Map(buildUtilizationPlans(accounts, nowMs).map(plan => [`${plan.provider}:${plan.account.toLowerCase()}`, plan]));
+  const plans = buildUtilizationPlans(accounts, nowMs);
   // The spare accounts start a row of their own, so the grid reads primaries, then the rest, then the spares.
   const firstSpare = accounts.findIndex(isSpare);
   const cards = accounts.map((account, index) => accountCard(account, index, nowMs,
-    plans.get(`${account.provider}:${account.email.toLowerCase()}`), index > 0 && index === firstSpare)).join("");
+    plans.filter(plan => plan.provider === account.provider && plan.account.toLowerCase() === account.email.toLowerCase()), index > 0 && index === firstSpare)).join("");
   const spendHref = opts.spendHref ?? "spend.html";
   const historyHref = opts.historyHref ?? "history.html";
   const authenticationHtml = (opts.authentication ?? []).map((item) => {
