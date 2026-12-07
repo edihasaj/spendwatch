@@ -70,4 +70,44 @@ describe("quota-snapshot", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("preserves missing profile with original updatedAt on partial poll and prunes rows older than 24h", () => {
+    const dir = mkdtempSync(join(tmpdir(), "spendwatch-quota-partial-"));
+    try {
+      const t0 = Date.parse("2026-12-06T12:00:00.000Z");
+      writeQuotaSnapshot(
+        "claude",
+        [
+          { usage: { profile: "secondary", updatedAt: "2026-12-06T12:00:00.000Z", primary: { usedPercent: 20 } } },
+          { usage: { profile: "tertiary", updatedAt: "2026-12-06T12:00:00.000Z", primary: { usedPercent: 40 } } },
+        ],
+        { dir, now: t0 },
+      );
+
+      // Next poll only returns secondary; tertiary must be preserved with its original updatedAt.
+      const t1 = Date.parse("2026-12-06T12:10:00.000Z");
+      const partial = writeQuotaSnapshot(
+        "claude",
+        [{ usage: { profile: "secondary", updatedAt: "2026-12-06T12:10:00.000Z", primary: { usedPercent: 25 } } }],
+        { dir, now: t1 },
+      );
+      expect(partial?.rows).toEqual([
+        { profile: "secondary", remainingPercent: 75, updatedAt: "2026-12-06T12:10:00.000Z" },
+        { profile: "tertiary", remainingPercent: 60, updatedAt: "2026-12-06T12:00:00.000Z" },
+      ]);
+
+      // After >24h without seeing tertiary, it is pruned cleanly.
+      const t2 = Date.parse("2026-12-07T13:00:00.000Z");
+      const pruned = writeQuotaSnapshot(
+        "claude",
+        [{ usage: { profile: "secondary", updatedAt: "2026-12-07T13:00:00.000Z", primary: { usedPercent: 10 } } }],
+        { dir, now: t2 },
+      );
+      expect(pruned?.rows).toEqual([
+        { profile: "secondary", remainingPercent: 90, updatedAt: "2026-12-07T13:00:00.000Z" },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
