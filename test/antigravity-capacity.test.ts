@@ -119,6 +119,24 @@ describe("Antigravity quota pools", () => {
 });
 
 describe("Antigravity card", () => {
+  test("uses the shared pace marker only for current, started official windows", () => {
+    const quota = geminiQuotaFromAntigravityUsage(USAGE, NOW)!;
+    const row = quota.rows.find(row => row.antigravityWindow === "weekly" && row.family === "antigravity-gemini")!;
+    const weekly = geminiQuotaFromRows([row])!;
+    const current = geminiLimits({ gemini: weekly, updatedAt: new Date(NOW).toISOString() }, NOW);
+    expect(current).toContain('class="pace-marker');
+    expect(current).toContain("under pace");
+    expect(current).toContain("Lasts until reset");
+    const stale = geminiLimits({ gemini: weekly, updatedAt: new Date(NOW - 8 * 60_000).toISOString() }, NOW);
+    expect(stale).not.toContain('class="pace-marker');
+    expect(stale).toContain("Not current");
+    const expired = geminiLimits({ gemini: weekly, updatedAt: row.resetsAt }, Date.parse(row.resetsAt!));
+    expect(expired).not.toContain('class="pace-marker');
+    expect(expired).toContain("Cycle ended");
+    const legacy = geminiQuotaFromRows([{ ...row, antigravityWindow: undefined, models: ["gemini-4-hydrogen"] }])!;
+    expect(geminiLimits({ gemini: legacy, updatedAt: new Date(NOW).toISOString() }, NOW)).not.toContain('class="pace-marker');
+  });
+
   test("an untouched pool says its timer has not started, and the row repeats no percentage", () => {
     const untouched = geminiQuotaFromRows([
       { label: "x", family: "antigravity-gemini", models: ["gemini-3-flash"], usedPercent: 0, windowMinutes: 300, resetsAt: "2026-11-28T06:00:00Z" },
@@ -274,8 +292,14 @@ describe("Antigravity collect", () => {
     const html = renderLimitsHtml(normalizeCodexLimits([result!]), { generatedAt: NOW, nowMs: NOW });
     expect(html).toContain("Gemini models · 5-hour");
     expect(html).toContain("Antigravity · Dual pool");
-    expect(html.match(/data-utilization-key=/g)).toHaveLength(4);
-    expect(html).toContain("100% available");
+    expect(html).not.toContain("data-utilization-key=");
+    const windows = html.match(/<section class="limit gemini-headline[^>]*>[\s\S]*?<\/section>/g) ?? [];
+    expect(windows).toHaveLength(4);
+    expect(windows[0]).toContain('class="pace-marker');
+    expect(windows[1]).toContain('class="pace-marker');
+    expect(windows[2]).not.toContain('class="pace-marker');
+    expect(windows[3]).not.toContain('class="pace-marker');
+    expect(windows[2]).toContain("Timer starts on first use");
     const old = { ...result!, usage: { ...result!.usage, loginMethod: undefined } };
     expect(normalizeCodexLimits([old])[0]?.plan).toBe("Antigravity · Dual pool");
     const named = { ...result!, usage: { ...result!.usage, loginMethod: "Google AI Ultra" } };

@@ -232,7 +232,9 @@ the quota buckets. If no explicit tier is available,
 the card labels the observed entitlement (Dual pool, Weekly only, or Gemini)
 rather than claiming a specific Google AI subscription. Existing named tiers
 remain intact. Each official pool/window receives its own 90% utilization
-target and pace recommendation; untouched windows show available capacity
+target in the planner. The card renders the same moving pace marker and
+run-out forecast as Codex and Claude on each active quota bar, rather than
+separate utilization disclosure rows. Untouched windows show available capacity
 without inventing a reset time. Stale and legacy nominal windows do not get
 live pace recommendations. Qwen is not included in this planner.
 An epoch reset marks a window with no running timer. The router's primary

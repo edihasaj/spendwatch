@@ -6,6 +6,7 @@
 // hits first — and every bucket then keeps its own row so Pro and Flash never
 // blur together. Row markup matches the shared quota blocks so the same client
 // script hydrates each reset time.
+import { paceMarker, renderWindowPace } from "./capacity-card-plan";
 import { windowFreshness } from "./capacity-freshness";
 import { antigravityWeeklyCapped, geminiRowName, geminiWeekSummary, type GeminiQuota, type GeminiQuotaRow } from "./gemini-quota";
 
@@ -77,10 +78,14 @@ function headlineBlock(row: GeminiQuotaRow, rows: GeminiQuotaRow[], updatedAt: s
     : row.usedPercent >= 100
     ? `<strong title="This allowance is used up">Ran out</strong>`
     : `<strong>${left}% left</strong>`;
+  // Only official duration buckets support the same pacing math as Codex and Claude.
+  // An idle timer or a legacy nominal cycle must not invent a marker.
+  const paced = Boolean(row.antigravityWindow && row.resetsAt);
   return `<section class="limit gemini-headline ${toneFor(left)}">
     <div class="limit-head"><span>${esc(name)}</span>${spent}</div>
-    <div class="track" role="progressbar" aria-label="${esc(name)} remaining" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${left}"><i style="width:${Math.min(100, Math.max(0, left))}%"></i></div>
+    <div class="track" role="progressbar" aria-label="${esc(name)} remaining" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${left}"><i style="width:${Math.min(100, Math.max(0, left))}%"></i>${paced ? paceMarker(row, nowMs) : ""}</div>
     <div class="limit-meta">${resetSpan(row, "Resets on a Google schedule")}${summary ? `<span title="${esc(models)}">${esc(summary)}</span>` : ""}</div>
+    ${paced ? renderWindowPace(row, nowMs) : ""}
   </section>`;
 }
 

@@ -2,11 +2,10 @@ import { readFileSync } from "node:fs";
 import { BRAND_HEAD_HTML } from "./branding";
 import { THEME_HEAD_HTML, THEME_CSS, THEME_CONTROL_HTML } from "./theme";
 import type { CapacityAuthenticationRequirement, CapacitySourceHealth } from "./capacity-dashboard";
-import { predictWindow } from "./capacity-prediction";
 import { windowFreshness, type WindowFreshness } from "./capacity-freshness";
 import type { BurnForecast } from "./capacity-burn";
 import { buildUtilizationPlans, type AccountUtilizationPlan } from "./capacity-planner";
-import { renderCapacityPlan } from "./capacity-card-plan";
+import { paceMarker, renderCapacityPlan, renderWindowPace } from "./capacity-card-plan";
 import { CAPACITY_CARD_CSS } from "./capacity-card-styles";
 import { compactDuration } from "./duration";
 import { normalizeLocalQwenCapacity } from "./local-capacity";
@@ -733,60 +732,11 @@ function routeBalanceBlock(route: CloudRouteCapacity): string {
   </section>`;
 }
 
-function paceLabel(window: LimitWindow, nowMs: number): string | undefined {
-  const prediction = predictWindow(window, nowMs);
-  if (!prediction) return undefined;
-  const roundedDelta = Math.round(Math.abs(prediction.deltaPercent));
-  return roundedDelta <= 2
-    ? "On pace"
-    : prediction.deltaPercent > 0
-      ? `${roundedDelta}% over pace`
-      : `${roundedDelta}% under pace`;
-}
-
-// One run-out verdict per window. The recent burn rate is the more current
-// signal, so it wins when it has a reading; otherwise the cycle-average pace
-// supplies the forecast. The client hydrates data-exhaust into "Runs out in …".
-function runOutForecast(window: LimitWindow, nowMs: number): string | undefined {
-  if (window.usedPercent >= 100) return `<strong title="This window is used up">Ran out</strong>`;
-  const burn = window.burn;
-  if (burn) {
-    const basis = `From the last ${burn.lookbackMinutes} minutes of use`;
-    if (burn.ratePerHour <= 0 || burn.lastsToReset) return `<strong title="${esc(basis)}">Lasts until reset</strong>`;
-    if (burn.runsOutAt) {
-      return `<strong title="${esc(basis)}"><span class="exhaust" data-exhaust="${esc(burn.runsOutAt)}">Run-out forecast loading</span></strong>`;
-    }
-  }
-  const prediction = predictWindow(window, nowMs);
-  if (!prediction) return undefined;
-  const basis = "From the average pace this cycle";
-  if (prediction.willLastToReset) return `<strong title="${esc(basis)}">Lasts until reset</strong>`;
-  if (prediction.runsOutAt) {
-    return `<strong title="${esc(basis)}"><span class="exhaust" data-exhaust="${esc(prediction.runsOutAt)}">Run-out forecast loading</span></strong>`;
-  }
-  return undefined;
-}
-
 export function formatBurnRate(ratePerHour: number): string {
   const rounded = ratePerHour >= 10 ? Math.round(ratePerHour) : Math.round(ratePerHour * 10) / 10;
   // A slow but non-zero rate reading "0%/h" would look like nothing is moving.
   if (rounded === 0 && ratePerHour > 0) return "<0.1%/h";
   return `${rounded}%/h`;
-}
-
-function paceMarker(window: LimitWindow, nowMs: number, orientation: "remaining" | "used" = "remaining"): string {
-  const prediction = predictWindow(window, nowMs);
-  if (!prediction) return "";
-  const expectedLeft = Math.min(100, Math.max(0, 100 - prediction.expectedUsedPercent));
-  const expected = orientation === "used" ? 100 - expectedLeft : expectedLeft;
-  const roundedDelta = Math.round(Math.abs(prediction.deltaPercent));
-  const onPace = roundedDelta <= 2;
-  const tone = onPace ? "steady" : prediction.deltaPercent > 0 ? "deficit" : "reserve";
-  const trend = prediction.deltaPercent > 0 ? "over" : "under";
-  const label = onPace
-    ? `Expected pace: ${Math.round(expected)}% ${orientation === "used" ? "used" : "left"}, on pace`
-    : `Expected pace: ${Math.round(expected)}% ${orientation === "used" ? "used" : "left"}, ${roundedDelta}% ${trend}`;
-  return `<span class="pace-marker ${tone}" style="--pace-position:${expected}%" role="img" aria-label="${esc(label)}" title="${esc(label)}"><b></b><b></b><b></b></span>`;
 }
 
 // Money lines render at cents precision: a credit figure is exact provider
@@ -923,13 +873,11 @@ function limitBlock(
   // The bar drains as the window is used: a full bar means room to work.
   const marker = paceMarker(window, nowMs);
   const fill = Math.min(100, Math.max(0, left));
-  const pace = paceLabel(window, nowMs);
-  const forecast = runOutForecast(window, nowMs);
   return `<section class="limit ${tone}">
     <div class="limit-head"><span>${esc(label)}</span><strong>${fill}% left</strong></div>
     <div class="track" role="progressbar" aria-label="${esc(label)} remaining" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${fill}"><i style="width:${fill}%"></i>${marker}</div>
     <div class="limit-meta"><span class="reset" data-reset="${esc(window.resetsAt ?? "")}">${window.resetsAt ? "Reset time loading" : "Reset time unavailable"}</span></div>
-    ${pace || forecast ? `<div class="pace"><span>${esc(pace ?? "")}</span>${forecast ?? ""}</div>` : ""}
+    ${renderWindowPace(window, nowMs)}
   </section>`;
 }
 
@@ -968,7 +916,7 @@ function accountCard(account: CodexLimitAccount, index: number, nowMs: number, p
     </header>
     <div class="account-credits">${credits}</div>
     <div class="limits">${providerLimits(account, nowMs)}</div>
-    ${plans.map(renderCapacityPlan).join("")}
+    ${account.provider === "gemini" ? "" : plans.map(renderCapacityPlan).join("")}
   </article>`;
 }
 
