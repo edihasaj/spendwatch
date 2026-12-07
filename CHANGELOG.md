@@ -1,6 +1,15 @@
 # Changelog
 
 ## Unreleased
+- Count Antigravity CLI (`agy`) sessions in Gemini spend. `spendwatch report --agent gemini` ignored
+  them entirely — a week of `agy` turns read as $0.007 while dozens of conversations sat unread. Each
+  `conversations/<uuid>.db` under a T3 Antigravity provider directory or `~/.gemini/antigravity-cli`
+  is now opened read-only (copied to a private `/tmp` directory first when its WAL needs replay), its
+  `gen_metadata` generations become `api` events with fresh input, cache-read and output tokens split
+  apart so the cache is priced cached, timed by their steps, projected from the conversation's
+  workspace, and named by the sibling `antigravity-oauth-token` account. Models `agy` names
+  (`gemini-4-neon`, `claude-*`, `gpt-*`) pass through to pricing; the unknown fall to the Gemini
+  default. See `docs/gemini.md` for the protobuf field mapping.
 - Stop GlitchTip SPENDWATCH-5 (`spendwatch.monitor.failure`, 6,191 events) flooding itself. A contended
   monitor failure — the capacity writer holding the lock, which `observe` is built to expect — now reports at
   most once per 30 minutes for a stage and category, across successful ticks as well as within one episode.

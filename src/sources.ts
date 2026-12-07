@@ -15,6 +15,7 @@ import { claudeGatewayWarning, type ClaudeCtx } from "./claude-routed";
 import { carryLedger, claudeFile, gatewayWarning } from "./gateway-sources";
 import { grokProjectFromDir, newGrokCtx, parseGrokLine } from "./grok";
 import { collectGemini } from "./gemini";
+import { collectAntigravity, defaultAntigravityHomes } from "./antigravity-usage";
 import { newPiCtx, parsePiLine } from "./pi";
 import { humanProject } from "./projects";
 import { walkCodexJsonl } from "./scan";
@@ -602,15 +603,21 @@ export function discover(opts: { sinceMs: number; project?: string; agents?: Set
     }
   }
 
-  // Gemini CLI — its own sessions under ~/.gemini, plus the turns this Mac's gateway billed on a
-  // `gemini-subscription` provider. A conversation the gateway ran is recorded in a disposable home that
-  // is deleted with the session, so the ledger is the only record of those (see gemini.ts for the rest).
+  // Gemini CLI — its own sessions under ~/.gemini, plus Antigravity CLI (`agy`) sessions, plus the turns
+  // this Mac's gateway billed on a `gemini-subscription` provider. A conversation the gateway ran is
+  // recorded in a disposable home that is deleted with the session, so the ledger is the only record of
+  // those and a store `agy` left behind can never duplicate a ledger row: no dedupe against the ledger
+  // is needed here (see gemini.ts for the routes, antigravity-usage.ts for the stores).
   if (want("gemini")) {
     const roots: RootCfg[] = cfg ? cfg.filter((r) => r.agent === "gemini") : [{ agent: "gemini", path: join(homedir(), ".gemini") }];
     const files = roots.flatMap((r) => collectGemini(r.path, r.account ?? "", opts.sinceMs));
+    // `agy` keeps its stores beside the CLI's home and under per-instance T3 provider directories a
+    // root cannot name, so it is read only where the defaults are: a config that names Gemini roots
+    // owns this source outright, exactly as it owns every other agent's.
+    const antigravity = cfg ? [] : defaultAntigravityHomes().flatMap((home) => collectAntigravity(home, "", opts.sinceMs));
     const rows = gateway?.files("gemini") ?? [];
-    const all = [...files, ...rows];
-    const present = roots.some((r) => existsSync(r.path)) || rows.length > 0;
+    const all = [...files, ...antigravity, ...rows];
+    const present = roots.some((r) => existsSync(r.path)) || antigravity.length > 0 || rows.length > 0;
     out.push({ id: "gemini", present, parseable: true, ledger, files: all,
       note: !present ? "not installed" : all.length ? undefined : "no readable sessions for this period" });
   }

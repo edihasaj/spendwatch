@@ -64,6 +64,15 @@ export function antigravityDirectory(home: string): string {
   return join(home, ".gemini", "antigravity-cli");
 }
 
+/**
+ * Like `antigravityDirectory`, but for any T3 provider directory: a directory already named
+ * `antigravity-acp` is the home itself whether or not Spendwatch has seen that instance before,
+ * so a new T3 profile's stores and sign-in are found without adding it to a table.
+ */
+export function antigravityStoresDirectory(home: string): string {
+  return basename(home) === "antigravity-acp" ? home : join(home, ".gemini", "antigravity-cli");
+}
+
 export function antigravityCredentialPath(home: string): string {
   return join(antigravityDirectory(home), "antigravity-oauth-token");
 }
@@ -309,6 +318,15 @@ export function scanGeminiHomes(homes: string[]): GeminiHomeScan {
 export function geminiNeedsRefresh(expiresAt: number | undefined, nowMs: number): boolean {
   if (typeof expiresAt !== "number" || !Number.isFinite(expiresAt) || expiresAt <= 0) return true;
   return expiresAt - REFRESH_SKEW_MS <= nowMs;
+}
+
+/**
+ * The account an Antigravity home is signed in as: the sign-in file's `id_token_email` and nothing
+ * else. The same trusted, private read as the credential parse, so a relinked or group-readable
+ * file names no account; a token never leaves this file.
+ */
+export function antigravityAccountEmail(home: string): string | undefined {
+  return readAntigravityCredential(join(antigravityStoresDirectory(home), "antigravity-oauth-token")).email;
 }
 
 /**

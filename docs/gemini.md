@@ -1,7 +1,8 @@
 ---
-summary: "Gemini spend comes from two distinct records: the CLI's own sessions and the gateway ledger; direct-CLI prices are API-equivalent estimates."
+summary: "Gemini spend comes from three records: the CLI's own sessions, Antigravity CLI (`agy`) conversation stores, and the gateway ledger; direct-CLI prices are API-equivalent estimates."
 read_when:
   - Changing Gemini parsing, account naming, or the `geminiHome` config key.
+  - Changing Antigravity (`agy`) conversation parsing or the field mapping in it.
   - Adding or changing Gemini model pricing.
   - Changing how gateway Gemini rows are billed or deduped.
 ---
@@ -71,6 +72,63 @@ usage of them, so Spendwatch collects each child transcript once, from that
 directory only, and tags its calls as a subagent — the delegated-work
 projection in `subagents.ts` shows them by role and by agent without adding a
 call to any total.
+
+## Antigravity CLI sessions
+
+Google moved Gemini subscriptions to the Antigravity CLI (`agy`), and T3's
+Antigravity providers run it under per-instance app-data homes. Neither leaves
+records in the layout `src/gemini.ts` reads, so `src/antigravity-usage.ts`
+collects them separately and the `gemini` source reports them together with the
+CLI's own sessions and the gateway ledger rows.
+
+**Where the stores live.** One SQLite file (WAL mode) per conversation, in a
+`conversations/` directory:
+
+* T3 instances: `~/.t3/userdata/providers/antigravity/<hash>/antigravity-acp/conversations/<uuid>.db`,
+  every `<hash>` directory that exists, not only the profiles Spendwatch knows.
+* Direct `agy` runs: `~/.gemini/antigravity-cli/conversations/<uuid>.db`.
+
+The account is the `id_token_email` of the sibling `antigravity-oauth-token`
+JSON — the `antigravity-acp` directory's, or `~/.gemini/antigravity-cli`'s —
+read through the same trusted, private file check as the credential itself, and
+only the email ever leaves that read. A home whose sign-in is missing or
+refused is the fixed `Unknown Google account`. The session id is the file name
+without `.db`: `agy` calls it the cascade id and repeats it inside every blob.
+
+**The blobs.** `gen_metadata.data`, `steps.metadata` and
+`trajectory_metadata_blob.data` are protobuf messages with no published
+schema; the reader walks the wire format by field number (field paths below
+are `.parent.child` inside length-delimited fields) and bills only:
+
+| Path | Meaning |
+| --- | --- |
+| `gen_metadata.data.4` | turn id: the user turn the call belongs to. One turn makes many calls (47 rows shared 5 turn ids in a real store), so it is never a dedupe key |
+| `.1.4.7` | response id, unique per call — the event's request id and dedupe key (fallback: turn id plus row index) |
+| `.1.20` | repeated `{1: key, 2: value}` labels; only `last_step_index` is read, to time the call |
+| `.1.4.2` | fresh (uncached) input tokens → `Usage.input` |
+| `.1.4.5` | cached input tokens (cache read; grows over the conversation) → `Usage.cacheRead` |
+| `.1.4.3` | total output tokens — always `.1.4.9 + .1.4.10` (response + thinking), so the split is never added again |
+| `.1.19`, fallback `.3.28` | model id (`gemini-4-neon`, `claude-*`, `gpt-*` pass through; else `gemini-antigravity`) |
+| `steps.metadata.1` | the step's `{1: seconds, 2: nanos}` timestamp. A call's time is that of the step at its `last_step_index`; without one, the earliest step whose `steps.metadata.12` (turn id) matches |
+| `trajectory_metadata_blob.data.2` | conversation created time, the fallback for a generation with no step |
+| `trajectory_metadata_blob.data.7` (or `.1.1`) | workspace URI (`file://…`) → project via `projectFromCwd` |
+
+The blobs also hold prompts, tool arguments and MCP auth headers: nothing
+outside those fields is decoded to a string, and no blob content is ever
+logged. A row whose bytes do not parse is skipped; a corrupt store never throws
+out of the collector.
+
+**Reading a live store.** The CLI keeps these stores open, so Spendwatch opens
+read-only and skips a file whose own and `-wal` modification times are older
+than the window. A WAL store whose log still needs replay cannot be opened
+read-only (no shared-memory file may be created), so that store is copied —
+with its log — into a `0700` `mkdtemp` directory under `/tmp`, the copy replays
+the log, and the copy is deleted whatever the read does. The original is never
+written.
+
+**No ledger dedupe.** GateFox gateway turns run in disposable homes that are
+deleted with the session, so nothing parsed here can duplicate a gateway
+ledger row: each store is the whole record of its own conversation.
 
 ## Pricing
 

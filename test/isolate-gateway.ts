@@ -24,5 +24,9 @@ for (const key of ["SPENDWATCH_GATEWAY_STATE", "SPENDWATCH_GATEWAY_SOURCE", "SPE
 // Decoded Codex archives are cached across runs; no test may read or fill the real ~/.cache copy.
 process.env.SPENDWATCH_CODEX_DECODED_CACHE = tempDir("spendwatch-codex-decoded-");
 
+// Antigravity stores are found under the home directory, which bun resolves once at start: a Mac with
+// `agy` sessions or T3 Antigravity providers must not fold its real conversations into a test.
+process.env.SPENDWATCH_ANTIGRAVITY_HOME = join(tempDir("spendwatch-no-antigravity-"), "home");
+
 // In a preload, afterAll runs once after the last test file: every directory the tests made goes then.
 afterAll(removeTempDirs);
