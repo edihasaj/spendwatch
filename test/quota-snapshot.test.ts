@@ -132,4 +132,37 @@ describe("quota-snapshot", () => {
       },
     ]);
   });
+
+  test("splits Antigravity gemini and partner (Claude & GPT) buckets into separate rows", () => {
+    const rows = extractQuotaRows([
+      {
+        usage: {
+          profile: "primary",
+          updatedAt: "2026-12-07T01:20:00.000Z",
+          primary: { usedPercent: 13.65, windowMinutes: 300, resetsAt: "2026-12-07T03:49:15.000Z" },
+          secondary: { usedPercent: 0, windowMinutes: 300 },
+          tertiary: { usedPercent: 4.24, windowMinutes: 10080, resetsAt: "2026-12-13T02:39:39.000Z" },
+          buckets: [
+            { family: "antigravity-gemini", usedPercent: 13.65, windowMinutes: 300, resetsAt: "2026-12-07T03:49:15.000Z" },
+            { family: "antigravity-gemini", usedPercent: 4.24, windowMinutes: 10080, resetsAt: "2026-12-13T02:39:39.000Z" },
+            { family: "antigravity-partner", usedPercent: 0, windowMinutes: 300 },
+            { family: "antigravity-partner", usedPercent: 0, windowMinutes: 10080 },
+          ],
+        },
+      },
+    ]);
+    expect(rows).toEqual([
+      {
+        profile: "primary",
+        remainingPercent: 86.35,
+        updatedAt: "2026-12-07T01:20:00.000Z",
+        paceWindow: { usedPercent: 4.24, windowMinutes: 10080, resetsAt: "2026-12-13T02:39:39.000Z" },
+      },
+      {
+        profile: "primary-partner",
+        remainingPercent: 100,
+        updatedAt: "2026-12-07T01:20:00.000Z",
+      },
+    ]);
+  });
 });

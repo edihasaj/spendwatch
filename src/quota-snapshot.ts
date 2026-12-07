@@ -50,10 +50,9 @@ function asNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-function remainingPercentOf(usage: Record<string, unknown>): number | undefined {
+function remainingPercentOfWindows(windows: readonly unknown[]): number | undefined {
   const used: number[] = [];
-  for (const name of USAGE_WINDOWS) {
-    const window = usage[name];
+  for (const window of windows) {
     if (!window || typeof window !== "object") continue;
     const pct = asNumber((window as Record<string, unknown>).usedPercent);
     if (pct !== undefined) used.push(pct);
@@ -62,10 +61,13 @@ function remainingPercentOf(usage: Record<string, unknown>): number | undefined 
   return Math.max(0, Math.min(100, 100 - Math.max(...used)));
 }
 
-function extractPaceWindow(usage: Record<string, unknown>): QuotaPaceWindow | undefined {
+function remainingPercentOf(usage: Record<string, unknown>): number | undefined {
+  return remainingPercentOfWindows(USAGE_WINDOWS.map((name) => usage[name]));
+}
+
+function extractPaceWindowFromWindows(windows: readonly unknown[]): QuotaPaceWindow | undefined {
   let best: QuotaPaceWindow | undefined;
-  for (const name of USAGE_WINDOWS) {
-    const window = usage[name];
+  for (const window of windows) {
     if (!window || typeof window !== "object") continue;
     const record = window as Record<string, unknown>;
     const usedPercent = asNumber(record.usedPercent);
@@ -82,6 +84,18 @@ function extractPaceWindow(usage: Record<string, unknown>): QuotaPaceWindow | un
   return best;
 }
 
+function extractPaceWindow(usage: Record<string, unknown>): QuotaPaceWindow | undefined {
+  return extractPaceWindowFromWindows(USAGE_WINDOWS.map((name) => usage[name]));
+}
+
+function bucketsForFamily(usage: Record<string, unknown>, family: string): Record<string, unknown>[] {
+  if (!Array.isArray(usage.buckets)) return [];
+  return usage.buckets.filter(
+    (b): b is Record<string, unknown> =>
+      Boolean(b && typeof b === "object" && (b as Record<string, unknown>).family === family),
+  );
+}
+
 export function extractQuotaRows(entries: readonly unknown[]): QuotaSnapshotRow[] {
   const byProfile = new Map<string, QuotaSnapshotRow>();
   for (const entry of entries) {
@@ -93,6 +107,42 @@ export function extractQuotaRows(entries: readonly unknown[]): QuotaSnapshotRow[
     if (!PROFILE_RE.test(rawProfile)) continue;
     const updatedAt = typeof record.updatedAt === "string" ? record.updatedAt.trim() : "";
     if (!updatedAt) continue;
+
+    // Antigravity accounts report two independent quota pools in `usage.buckets`:
+    // `antigravity-gemini` (Gemini models) and `antigravity-partner` (Claude & GPT models).
+    // Emit each pool as its own row so routers can schedule partner models without
+    // mixing their remaining % or pace window with Gemini's.
+    const geminiBuckets = bucketsForFamily(record, "antigravity-gemini");
+    const partnerBuckets = bucketsForFamily(record, "antigravity-partner");
+    if (geminiBuckets.length > 0 || partnerBuckets.length > 0) {
+      if (geminiBuckets.length > 0) {
+        const remainingPercent = remainingPercentOfWindows(geminiBuckets);
+        if (remainingPercent !== undefined) {
+          const paceWindow = extractPaceWindowFromWindows(geminiBuckets);
+          byProfile.set(rawProfile, {
+            profile: rawProfile,
+            remainingPercent,
+            updatedAt,
+            ...(paceWindow ? { paceWindow } : {}),
+          });
+        }
+      }
+      if (partnerBuckets.length > 0) {
+        const partnerProfile = `${rawProfile}-partner`;
+        const remainingPercent = remainingPercentOfWindows(partnerBuckets);
+        if (PROFILE_RE.test(partnerProfile) && remainingPercent !== undefined) {
+          const paceWindow = extractPaceWindowFromWindows(partnerBuckets);
+          byProfile.set(partnerProfile, {
+            profile: partnerProfile,
+            remainingPercent,
+            updatedAt,
+            ...(paceWindow ? { paceWindow } : {}),
+          });
+        }
+      }
+      continue;
+    }
+
     const remainingPercent = remainingPercentOf(record);
     if (remainingPercent === undefined) continue;
     const paceWindow = extractPaceWindow(record);
