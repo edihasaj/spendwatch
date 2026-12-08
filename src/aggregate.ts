@@ -282,7 +282,11 @@ export class Aggregator {
           prior.usage.cache5m === e.usage.cache5m && prior.usage.cache1h === e.usage.cache1h;
         s.usage.set(e.requestId, {
           model: e.model, modelProvider: e.modelProvider, usage: e.usage, costUsd: e.costUsd, promptKey: s.currentPromptKey,
-          lastTs: e.ts, gateway: e.gateway, ...(e.agent ? { agent: e.agent } : {}), ...(sameVector && prior?.accountAttribution ? { accountAttribution: prior.accountAttribution } : {}),
+          lastTs: e.ts, gateway: e.gateway, ...(e.agent ? { agent: e.agent } : {}),
+          // An event that names its own account (Antigravity, from the log of the process that made the call) wins;
+          // otherwise a streamed rewrite keeps the account its first version had.
+          ...(e.accountAttribution ? { accountAttribution: e.accountAttribution }
+            : sameVector && prior?.accountAttribution ? { accountAttribution: prior.accountAttribution } : {}),
         });
         break;
       }

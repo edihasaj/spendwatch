@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- Credit each Antigravity (`agy`) call to the account its own process was signed in as at the call's time. Before, every
+  call in a conversation store was attributed to the account the sign-in file names today, so a T3 profile swapped
+  between accounts moved its history (a 3-day Gemini report showed 457 calls under `edi@joinfella.com` that ran as
+  `edihasaj@gmail.com`), and a direct `agy` run that signs in through the keychain has no file to name its account, so its calls read as
+  `Unknown Google account`.
+  The account now comes from each process's own log (`acp-server-*.log` for T3, `cli-*.log` for direct runs): the
+  `authenticated successfully as` line opens a window that runs to the process's last line. Parallel processes go to the
+  log that names the conversation. A call no log covers keeps the old account. See `docs/gemini.md`.
 - Show a swapped or signed-out T3 Antigravity profile on the hosted Capacity page without a collector. The Gemini poll
   on a Mac that holds the profiles now reports each pinned profile's sign-in state to the poll coordinator
   (`POST /api/capacity/poll/signin`) on its two-minute cadence, and the page turns a fresh state into the same banner

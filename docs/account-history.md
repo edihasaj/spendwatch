@@ -109,6 +109,15 @@ labels only. Counts, timestamps and gateway IDs retain their original semantics,
 including settlement of messages already billed by the gateway. Missing or
 invalid mappings leave models unclassified rather than guessing a provider.
 
+## Antigravity call accounts
+
+An Antigravity call is credited to the account its own `agy` process was signed
+in as, read from that process's log, so a profile swapped between accounts keeps
+each call under the account live when it ran. The event carries that account as
+`accountAttribution` (basis `profile`), which the aggregator honours ahead of
+the store's file-level account. The rule and the re-read rules are in
+`docs/gemini.md` ("Which account a call ran as").
+
 ## Named Claude profiles
 
 Default discovery also reads every `~/.claude-<name>/projects` profile. Each

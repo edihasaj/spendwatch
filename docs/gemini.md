@@ -3,6 +3,7 @@ summary: "Gemini spend comes from three records: the CLI's own sessions, Antigra
 read_when:
   - Changing Gemini parsing, account naming, or the `geminiHome` config key.
   - Changing Antigravity (`agy`) conversation parsing or the field mapping in it.
+  - Changing how an Antigravity call is credited to an account (`src/antigravity-account-timeline.ts`).
   - Adding or changing Gemini model pricing.
   - Changing how gateway Gemini rows are billed or deduped.
 ---
@@ -96,12 +97,49 @@ CLI's own sessions and the gateway ledger rows.
   every `<hash>` directory that exists, not only the profiles Spendwatch knows.
 * Direct `agy` runs: `~/.gemini/antigravity-cli/conversations/<uuid>.db`.
 
-The account is the `id_token_email` of the sibling `antigravity-oauth-token`
-JSON — the `antigravity-acp` directory's, or `~/.gemini/antigravity-cli`'s —
-read through the same trusted, private file check as the credential itself, and
-only the email ever leaves that read. A home whose sign-in is missing or
-refused is the fixed `Unknown Google account`. The session id is the file name
-without `.db`: `agy` calls it the cascade id and repeats it inside every blob.
+The session id is the file name without `.db`: `agy` calls it the cascade id
+and repeats it inside every blob.
+
+**Which account a call ran as.** A store names no account, and the sibling
+`antigravity-oauth-token` (the `antigravity-acp` directory's, or
+`~/.gemini/antigravity-cli`'s) holds only the account the profile is signed in
+as *today*. Reading that file at report time credited every call to today's
+account, so a profile swapped between accounts moved its history. Each call is
+now credited to the account its own `agy` process was signed in as at the call's
+time, from the process's log (`src/antigravity-account-timeline.ts`). The sign-in
+file is only the fallback. A direct run has no sign-in file when it signs in
+through the keychain, so its calls take their account from its log alone.
+
+```
+profile logs (one per process; sign-in → last line)
+  09:00 sign-in A ───────── 10:00 last line     call 09:30 → A
+  11:00 sign-in B ───────── 12:00 last line     call 11:30 → B
+  13:00 sign-in A ───────── 14:00 last line     call 13:30 → A
+sign-in file today: A      before: every call → A (B's history moved to A)
+                           after:  each call → the window that holds it
+```
+
+| Step | Rule |
+| --- | --- |
+| Logs | `<stores>/log/acp-server-<stamp>-<pid>.log` (T3) and `<stores>/log/cli-<stamp>.log` (direct). The stamp is the process start on the local clock. The newest 400 are read; a log over 8 MiB, a link, or a name whose date does not exist is skipped |
+| Sign-in | A line `OAuth: authenticated successfully as <address>`. Its glog time (`I1208 21:31:44.749853`, year from the file name) opens a window |
+| Window | From a sign-in to the next sign-in in the same log, or to the log's last timed line (end-exclusive, plus 1 ms). A line whose time is not a time is ignored, so it neither signs in nor extends a window |
+| One window covers the call | That window's account |
+| Parallel windows disagree | The window whose log names the conversation id (`<uuid>` in a glog line, case-insensitive); if that is still ambiguous, the latest sign-in before the call |
+| No window covers the call | The sign-in file's account, or `Unknown Google account`, as before |
+
+Only sign-in addresses, glog timestamps and conversation ids leave the parser;
+log content is never printed. Logs are read without following links, and each
+run builds the timeline once per store directory. Logs named `acp-login-*` are not
+read: they record the sign-in flow, and the `acp-server` processes that run the
+calls log their own sign-ins.
+
+**History.** Gemini reports are archived per month (`spend_report`). An archive
+write replaces a stored month only when the new read observes at least as many
+calls (`fullerRead`), so a short read such as `--days 3` never overwrites a
+month. A past month is re-attributed by a full re-read of that month, run on the
+Mac that holds its stores and logs, while those logs still exist. A month whose
+logs are gone re-reads with the sign-in file's account, as before this change.
 
 **The blobs.** `gen_metadata.data`, `steps.metadata` and
 `trajectory_metadata_blob.data` are protobuf messages with no published

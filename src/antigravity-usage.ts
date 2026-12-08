@@ -10,6 +10,8 @@ import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync } 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { UNKNOWN_GEMINI_ACCOUNT } from "./gemini";
+import { accountAt, readAccountTimeline, type AccountTimeline } from "./antigravity-account-timeline";
+import type { AccountAttribution } from "./codex-account-attribution";
 import { antigravityAccountEmail, antigravityStoresDirectory } from "./gemini-credential";
 import { projectFromCwd } from "./projects";
 import type { Event } from "./parse";
@@ -221,9 +223,10 @@ function readTrajectory(db: Database): { project: string; createdMs?: number } {
 
 /**
  * Every generation of one store as events. A generation without a matching step falls back to the
- * conversation's creation time; a row whose blob does not parse is skipped, never fatal.
+ * conversation's creation time; a row whose blob does not parse is skipped, never fatal. `timeline` is read only
+ * when a generation needs it, and names the account each call ran as (see `accountAt`).
  */
-function conversationEvents(db: Database, sessionId: string): { project: string; events: Event[] } {
+function conversationEvents(db: Database, sessionId: string, timeline: () => AccountTimeline): { project: string; events: Event[] } {
   const { project, createdMs } = readTrajectory(db);
   const times = stepTimes(db);
   const events: Event[] = [{ t: "meta", sessionId, project, ts: 0 }];
@@ -246,11 +249,14 @@ function conversationEvents(db: Database, sessionId: string): { project: string;
       // The call's own last step times it; a call naming none takes its turn's first step, then the conversation's start.
       const ts = (gen.lastStep !== undefined ? times.byStep.get(gen.lastStep) : undefined)
         ?? times.byTurn.get(gen.turnId) ?? createdMs ?? 0;
+      const signedIn = accountAt(timeline(), ts, sessionId);
+      const accountAttribution: AccountAttribution | undefined = signedIn ? { account: signedIn, basis: "profile" } : undefined;
       events.push({
         t: "api", sessionId, requestId: gen.id, model: gen.model, sidechain: false, ts,
         // `.2` is the fresh (uncached) input and `.5` the cache read, already apart, so they enter
         // `Usage` apart and `usageCost` prices the cache at its cached rate.
         usage: { input: gen.input, output: gen.output, cacheRead: gen.cacheRead, cache5m: 0, cache1h: 0 },
+        ...(accountAttribution ? { accountAttribution } : {}),
       });
     } catch {
       continue; // a corrupt row skips itself
@@ -367,9 +373,13 @@ export function defaultAntigravityHomes(base = process.env.SPENDWATCH_ANTIGRAVIT
  * gateway ledger row: no dedupe against the ledger is needed.
  */
 export function collectAntigravity(home: string, account: string, sinceMs: number): SourceFile[] {
-  const dir = join(antigravityStoresDirectory(home), "conversations");
+  const stores = antigravityStoresDirectory(home);
+  const dir = join(stores, "conversations");
   const acct = account || antigravityAccountEmail(home) || UNKNOWN_GEMINI_ACCOUNT;
   const files: SourceFile[] = [];
+  // Each call is credited to the sign-in its process logged at that time; the file's account is the fallback.
+  let timeline: AccountTimeline | undefined;
+  const timelineOf = (): AccountTimeline => (timeline ??= readAccountTimeline(join(stores, "log")));
   let names: string[];
   try {
     names = readdirSync(dir);
@@ -381,7 +391,7 @@ export function collectAntigravity(home: string, account: string, sinceMs: numbe
     const path = join(dir, name);
     if (!fresh(path, sinceMs)) continue;
     const sessionId = name.slice(0, -".db".length);
-    const read = readStore(path, (db) => conversationEvents(db, sessionId));
+    const read = readStore(path, (db) => conversationEvents(db, sessionId, timelineOf));
     if (!read || read.events.length < 2) continue; // unreadable now, or nothing to bill
     files.push({
       path, key: `antigravity:${sessionId}`, project: read.project, source: "antigravity", account: acct,
