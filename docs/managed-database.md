@@ -190,8 +190,9 @@ and bounded connection failure.
 operator to keep one running. It starts a disposable PostgreSQL 18 container on `127.0.0.1:15487` through the
 machine's own Docker daemon, with a tmpfs data directory and a password generated for that run, waits on a
 bounded readiness probe that completes a real libpq query, writes the owner-only (`0600`) config to a private
-directory under `/tmp`, then runs `test/managed-libpq.test.ts` and `test/managed-push-contention.test.ts` with
-`SPENDWATCH_TEST_PG_CONFIG` set. It removes only the container and scratch directory it named, on success, on
+directory under `/tmp`, then runs `test/managed-libpq.test.ts`, `test/managed-push-contention.test.ts`,
+`test/managed-antigravity-signin.test.ts` and `test/managed-capacity-poll-contention.test.ts`
+with `SPENDWATCH_TEST_PG_CONFIG` set. It removes only the container and scratch directory it named, on success, on
 failure and on interrupt. If Docker is unreachable, the image cannot be fetched, or another server already owns
 15487, the run exits `2` saying the fixture was unavailable: it never falls back to a
 skip, and never borrows a database it did not start. It strips `SPENDWATCH_MANAGED_DATABASE_CONFIG`,
@@ -266,11 +267,21 @@ pruning two window rows and one account row, restoring from actual downloaded
 R2 bytes, and a second restore writing zero rows. It does not mutate a serving
 database or contact a quota provider.
 
-History imports send at most 250 window rows per parameterized insert. Each
-source file remains one transaction, including the final partial batch. The
-existing sample keys, retention floor and first-sample-wins duplicate policy
-remain unchanged. This bounds database round trips when replaying uploaded
-history and keeps later failures from committing earlier batches in that file.
+History imports send at most 250 window rows per parameterized insert, and they
+commit in chunks of about 2,000 window rows instead of one transaction per source
+file. A managed writer holds the shared writer lock for its whole transaction, and
+a capacity poll waits up to the 10-second lock timeout for that lock. One
+file-long transaction therefore made polls fail with `55P03` (the
+`managed-lock-contention` category), because a large uploaded history file can
+hold the lock for longer than that timeout. Each chunk now commits and releases
+the lock before the next chunk starts, so a poll waits for at most one chunk.
+The existing sample keys, retention floor and first-sample-wins duplicate policy
+remain unchanged. A failure keeps the chunks that already committed. The collector
+touches a file's marker only after its import succeeds, so the next run reads the
+file again. Repeated samples are ignored, so the retry reaches the same history.
+A file that fits in one chunk still commits or rolls back as a unit.
+`test/managed-capacity-poll-contention.test.ts` runs a real history import beside
+a poll with a 500 ms lock budget, and it fails if a poll is rejected.
 
 When normalized source-health records identify current devices, the dashboard
 shows sign-in requirements only for those devices. Historical account and
