@@ -142,7 +142,8 @@ next scheduled run retries. The `spendwatch.cli.archive-unavailable` event is
 reported at `warning`, but only from the third consecutive transient failure, and
 then at most once every 30 minutes while the outage lasts. Every CLI command is its own process launched
 about once a minute, so the count has to survive between them: a command that
-completes resets it, an isolated blip that recovers on its own never reports, and
+opened the archive and completed resets it (commands that never open it, such as
+input validation, leave it alone), an isolated blip that recovers on its own never reports, and
 a prolonged outage keeps reporting instead of going quiet. The count lives in
 `.archive-outage.json` under `SPENDWATCH_SERVER_ROOT`; without that variable
 there is nowhere to count, and every failure reports as before.

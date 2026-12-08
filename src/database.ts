@@ -47,6 +47,14 @@ export function managedDeploymentMode(): "staging" | "production" | undefined {
   return configuration()?.mode;
 }
 
+// Whether this process opened the managed archive. Only a command that used the archive
+// and then completed proves an archive outage is over; a command that never touched it
+// (input validation, for example) says nothing about the archive's health.
+let managedArchiveOpenedInProcess = false;
+export function managedArchiveOpened(): boolean {
+  return managedArchiveOpenedInProcess;
+}
+
 // The proxy retains native static methods. The managed object implements only
 // the subset used by the server; unsupported filesystem operations fail explicitly.
 export const Database: typeof NativeDatabase = new Proxy(NativeDatabase, {
@@ -54,6 +62,7 @@ export const Database: typeof NativeDatabase = new Proxy(NativeDatabase, {
     const path = args[0];
     if (typeof path !== "string" || !isManagedDatabase(path)) return Reflect.construct(target, args);
     const config = configuration()!;
+    managedArchiveOpenedInProcess = true;
     return new ManagedPostgresDatabase(config.connection, {
       ...(args[1] ?? {}), job: process.env.SPENDWATCH_MANAGED_JOB === "1",
     });
