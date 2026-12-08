@@ -9,6 +9,12 @@
   The account now comes from each process's own log (`acp-server-*.log` for T3, `cli-*.log` for direct runs): the
   `authenticated successfully as` line opens a window that runs to the process's last line. Parallel processes go to the
   log that names the conversation. A call no log covers keeps the old account. See `docs/gemini.md`.
+- Stop capacity polls from failing with `55P03` while a large history import runs on the managed database. Each
+  uploaded history file used to commit as one transaction, and that transaction held the shared writer lock for its
+  whole duration. A capacity poll waits at most ten seconds for that lock, so a long import rejected polls and
+  produced `spendwatch.http.failure` reports (SPENDWATCH-4). Imports now commit in chunks of about 2,000 window rows,
+  so a poll waits for at most one chunk. A retried import still reaches the same history, because repeated samples
+  are ignored. A file that fits in one chunk still commits or rolls back as a unit.
 - Show a swapped or signed-out T3 Antigravity profile on the hosted Capacity page without a collector. The Gemini poll
   on a Mac that holds the profiles now reports each pinned profile's sign-in state to the poll coordinator
   (`POST /api/capacity/poll/signin`) on its two-minute cadence, and the page turns a fresh state into the same banner

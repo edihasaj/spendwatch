@@ -26,7 +26,10 @@ function fixture<T>(run: (path: string) => T): { sqlite: T; postgres: T } {
   try {
     const sqlite = run(join(root, "sqlite.db"));
     const connection = JSON.parse(readFileSync(configPath!, "utf8")) as Record<string, string>;
-    if (connection.host !== "127.0.0.1" || connection.port !== "15487" || connection.dbname !== "postgres") {
+    // Same guard as the other managed fixture tests: the owned loopback fixture
+    // names its own database (`spendwatch_fixture_<token>`), so only host and
+    // port identify it.
+    if (connection.host !== "127.0.0.1" || connection.port !== "15487") {
       throw new Error("Business tests require the owned loopback fixture");
     }
     const name = "spendwatch_test_" + randomBytes(8).toString("hex");

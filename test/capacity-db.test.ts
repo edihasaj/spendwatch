@@ -202,6 +202,47 @@ describe("capacity history", () => {
     }
   });
 
+  test("commits a large history file in bounded chunks, and a retry after a rejected row converges", () => {
+    const dir = tempDir("spendwatch-capacity-chunks-");
+    const db = join(dir, "history.db");
+    const input = join(dir, "history.jsonl");
+    importCapacityHistory(db, []);
+    const start = Date.parse("2026-08-09T00:00:00Z");
+    const records = (count: number, offset = 0) => Array.from({ length: count }, (_, index) => ({
+      provider: "codex", account: "chunked@example.com", device: "chunks", source: "chunks",
+      sampledAt: new Date(start + (offset + index) * 1_000).toISOString(), plan: "Pro",
+      windows: [{ kind: "session", usedPercent: (offset + index) % 101, windowMinutes: 300 }],
+    }));
+    // A rejected row near the end: earlier chunks are already committed, so the lock is never held for the whole file.
+    const rejected = { ...records(1)[0], source: "reject", sampledAt: new Date(start + 9_000_000).toISOString() };
+    writeFileSync(input, [...records(5_000), rejected].map((record) => JSON.stringify(record)).join("\n"));
+    const native = new Database(db);
+    native.exec(`
+      CREATE TRIGGER reject_late_chunk BEFORE INSERT ON capacity_history
+      WHEN NEW.source = 'reject'
+      BEGIN SELECT RAISE(ABORT, 'late history row rejected'); END;
+    `);
+    native.close();
+    expect(() => importCapacityHistory(db, [input])).toThrow("late history row rejected");
+    const partial = new Database(db, { readonly: true });
+    let committed = 0;
+    try {
+      committed = partial.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM capacity_history").get()!.count;
+    } finally { partial.close(); }
+    expect(committed).toBeGreaterThan(0);
+    expect(committed).toBeLessThan(5_000);
+
+    // A retry re-imports the same file: already-committed rows are ignored and the result matches a single clean import.
+    const retry = new Database(db);
+    retry.exec("DROP TRIGGER reject_late_chunk");
+    retry.close();
+    expect(importCapacityHistory(db, [input])).toEqual({ inserted: 5_001 - committed, accepted: 5_001 });
+    const final = new Database(db, { readonly: true });
+    try {
+      expect(final.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM capacity_history").get()?.count).toBe(5_001);
+    } finally { final.close(); }
+  });
+
   test("stores API balances in account history", () => {
     const dir = tempDir("spendwatch-balance-");
     const dbPath = join(dir, "history.db");

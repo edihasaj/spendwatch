@@ -93,6 +93,9 @@ const CAPACITY_HISTORY_INSERT = `
 `;
 const CAPACITY_HISTORY_VALUES = "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
 const CAPACITY_HISTORY_IMPORT_BATCH_SIZE = 250;
+// Eight 250-row statements per commit. The writer lock is held for a few dozen
+// round trips at most, so a poll waiting on it never reaches its 10 s budget.
+const CAPACITY_HISTORY_COMMIT_ROWS = 2_000;
 
 export interface CapacityHistoryPoint {
   at: number;
@@ -331,59 +334,70 @@ function normalizeHistoricalRecord(value: unknown): {
   };
 }
 
+/**
+ * Imports recorded capacity history. A file is committed in chunks of about
+ * CAPACITY_HISTORY_COMMIT_ROWS windows, not as one transaction. A managed writer
+ * holds the shared writer lock for its whole transaction, and a capacity poll
+ * that arrives meanwhile waits for it, so a file-long transaction made polls
+ * fail with 55P03. Each chunk releases the lock when it commits. Source order is
+ * kept across chunks, so first-sample-wins still decides conflicts, and a retry of
+ * an interrupted file converges because repeated samples are ignored.
+ */
 export function importCapacityHistory(path: string, inputs: string[]): { inserted: number; accepted: number } {
   const db = openCapacityDatabase(path);
-  const retention = db.query("SELECT history_floor_ms FROM capacity_retention WHERE id = 1").get() as { history_floor_ms: number } | null;
-  const historyFloor = retention?.history_floor_ms ?? Number.NEGATIVE_INFINITY;
-  let inserted = 0;
-  let accepted = 0;
-  const tx = db.transaction((records: ReturnType<typeof normalizeHistoricalRecord>[]) => {
-    let batch: CapacityWindowValues[] = [];
-    const flush = () => {
-      if (!batch.length) return;
-      const insert = db.prepare(
-        `${CAPACITY_HISTORY_INSERT} VALUES ${batch.map(() => CAPACITY_HISTORY_VALUES).join(",")}`,
-      );
-      inserted += insert.run(...batch.flat()).changes;
-      batch = [];
-    };
-    for (const record of records) {
-      if (!record || record.sampledAt < historyFloor) continue;
-      accepted++;
-      const observedAt = new Date(record.sampledAt).toISOString();
-      for (const item of record.windows) {
-        batch.push(capacityWindowValues(
-          { provider: record.provider, account: record.account, devices: [record.device] },
-          item.kind,
-          item.window,
-          record.sampledAt,
-          observedAt,
-          record.source,
-        ));
-        if (batch.length === CAPACITY_HISTORY_IMPORT_BATCH_SIZE) flush();
+  try {
+    const retention = db.query("SELECT history_floor_ms FROM capacity_retention WHERE id = 1").get() as { history_floor_ms: number } | null;
+    const historyFloor = retention?.history_floor_ms ?? Number.NEGATIVE_INFINITY;
+    let inserted = 0;
+    let accepted = 0;
+    const commitChunk = db.transaction((rows: CapacityWindowValues[]) => {
+      for (let start = 0; start < rows.length; start += CAPACITY_HISTORY_IMPORT_BATCH_SIZE) {
+        const batch = rows.slice(start, start + CAPACITY_HISTORY_IMPORT_BATCH_SIZE);
+        const insert = db.prepare(
+          `${CAPACITY_HISTORY_INSERT} VALUES ${batch.map(() => CAPACITY_HISTORY_VALUES).join(",")}`,
+        );
+        inserted += insert.run(...batch.flat()).changes;
       }
-    }
-    // Source order remains the conflict order both within a statement and
-    // across chunks, so the existing first-sample-wins policy is retained.
-    flush();
-  });
-  for (const input of inputs) {
-    const raw = readFileSync(input);
-    const text = input.endsWith(".gz") ? gunzipSync(raw).toString("utf8") : raw.toString("utf8");
-    const records = text
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => {
-        try {
-          return normalizeHistoricalRecord(JSON.parse(line));
-        } catch {
-          return undefined;
+    });
+    for (const input of inputs) {
+      const raw = readFileSync(input);
+      const text = input.endsWith(".gz") ? gunzipSync(raw).toString("utf8") : raw.toString("utf8");
+      const records = text
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => {
+          try {
+            return normalizeHistoricalRecord(JSON.parse(line));
+          } catch {
+            return undefined;
+          }
+        });
+      let pending: CapacityWindowValues[] = [];
+      for (const record of records) {
+        if (!record || record.sampledAt < historyFloor) continue;
+        accepted++;
+        const observedAt = new Date(record.sampledAt).toISOString();
+        for (const item of record.windows) {
+          pending.push(capacityWindowValues(
+            { provider: record.provider, account: record.account, devices: [record.device] },
+            item.kind,
+            item.window,
+            record.sampledAt,
+            observedAt,
+            record.source,
+          ));
         }
-      });
-    tx(records);
+        if (pending.length >= CAPACITY_HISTORY_COMMIT_ROWS) {
+          commitChunk(pending);
+          pending = [];
+        }
+      }
+      if (pending.length) commitChunk(pending);
+    }
+    return { inserted, accepted };
+  } finally {
+    db.close();
   }
-  db.close();
-  return { inserted, accepted };
 }
 
 interface HistoryRow {
