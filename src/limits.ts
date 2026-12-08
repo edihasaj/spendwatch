@@ -686,16 +686,16 @@ function profileRank(profile: string | undefined): number {
   return rank === -1 ? PROFILE_RANK.length : rank;
 }
 
-// A Claude or Codex account kept in a named profile past `secondary` (the team plans in `~/.claude-tertiary`
-// and `~/.codex-tertiary`) is a spare; its card goes after every other provider's, Claude's spares first and
-// then Codex's. Primary, secondary and unnamed accounts stay with their provider.
+// Spare cards occupy the final row: Claude and Codex profiles past secondary,
+// followed by Gemini Secondary. Other accounts stay with their provider.
 function isSpare(account: CodexLimitAccount): boolean {
-  return (account.provider === "claude" || account.provider === "codex")
-    && account.profile !== undefined && profileRank(account.profile) >= 2;
+  return (account.provider === "gemini" && account.profile === "secondary")
+    || ((account.provider === "claude" || account.provider === "codex")
+      && account.profile !== undefined && profileRank(account.profile) >= 2);
 }
 
 function placement(account: CodexLimitAccount): number {
-  if (isSpare(account)) return PROVIDER_ORDER.length + (account.provider === "codex" ? 1 : 0);
+  if (isSpare(account)) return PROVIDER_ORDER.length + (account.provider === "gemini" ? 2 : account.provider === "codex" ? 1 : 0);
   return PROVIDER_ORDER.indexOf(account.provider);
 }
 

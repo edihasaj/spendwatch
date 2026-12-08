@@ -214,6 +214,8 @@ while the subscription has already spent quota.
 The collector discovers the two named T3 provider profiles in place, under
 `~/.t3/userdata/providers/antigravity/<SHA-256 of instance ID>/antigravity-acp`.
 T3 supplies the **Gemini Primary** and **Gemini Secondary** profile names.
+The Capacity page keeps Gemini Primary with the main provider cards and places
+Gemini Secondary on the final row after Claude Tertiary and Codex Tertiary.
 When a GateFox home holds the same login, its sign-in supplies the read and
 the T3 profile still supplies the name. On each collector, Spendwatch prefers
 the active T3-managed executable and otherwise looks for the standalone

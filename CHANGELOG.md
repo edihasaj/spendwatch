@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Place Gemini Secondary on the spare-account row after Claude Tertiary and Codex Tertiary.
 - Count Antigravity CLI (`agy`) sessions in Gemini spend. `spendwatch report --agent gemini` ignored
   them entirely — a week of `agy` turns read as $0.007 while dozens of conversations sat unread. Each
   `conversations/<uuid>.db` under a T3 Antigravity provider directory or `~/.gemini/antigravity-cli`
