@@ -4,7 +4,7 @@ import {
   HttpFailurePolicy, httpFailureResponse, httpFailureTags, httpRoute, readWithReconnect,
 } from "../src/http-failure";
 import { ManagedDatabaseError } from "../src/managed/libpq";
-import { MONITOR_REMINDER_MS } from "../src/monitor-failure-policy";
+import { CONTENTION_ESCALATION_THRESHOLD, MONITOR_REMINDER_MS } from "../src/monitor-failure-policy";
 
 /** A poll store holder whose connections answer `SELECT 1` or fail with `failures[n]`. */
 function pollStores(failures: (Error | undefined)[]) {
@@ -106,5 +106,61 @@ describe("HTTP failure report site", () => {
     expect(httpRoute("/api/push/subscribe")).toBe("push");
     expect(httpRoute("/index.html")).toBe("page");
     expect(httpRoute("/someone@example.com/secret")).toBe("static");
+  });
+});
+
+describe("contention bursts on the HTTP path", () => {
+  const contended = new ManagedDatabaseError("55P03");
+  const burst = (policy: HttpFailurePolicy, count: number, route = "capacity-poll" as const) =>
+    Array.from({ length: count }, () => policy.note(route, contended));
+
+  test("three contended failures then a success report nothing, and still answer 503", () => {
+    const policy = new HttpFailurePolicy({ now: () => 0 });
+    const decisions = burst(policy, CONTENTION_ESCALATION_THRESHOLD - 1);
+    expect(decisions.map((d) => [d.status, d.temporary, d.report])).toEqual([[503, true, false], [503, true, false], [503, true, false]]);
+    policy.succeeded("capacity-poll");
+    expect(burst(policy, CONTENTION_ESCALATION_THRESHOLD - 1).some((d) => d.report)).toBe(false);
+  });
+
+  test("four consecutive contended failures report exactly once", () => {
+    const policy = new HttpFailurePolicy({ now: () => 0 });
+    const decisions = burst(policy, 8);
+    expect(decisions.map((d) => d.report)).toEqual([false, false, false, true, false, false, false, false]);
+    expect(decisions[3]).toMatchObject({ status: 503, reminder: false });
+  });
+
+  test("the rate bound spans bursts separated by a success", () => {
+    let now = 0;
+    const policy = new HttpFailurePolicy({ now: () => now });
+    expect(burst(policy, 4).filter((d) => d.report)).toHaveLength(1);
+    policy.succeeded("capacity-poll");
+    now = MONITOR_REMINDER_MS - 1;
+    expect(burst(policy, 4).some((d) => d.report)).toBe(false);
+    policy.succeeded("capacity-poll");
+    now = MONITOR_REMINDER_MS;
+    const later = burst(policy, 4);
+    expect(later.filter((d) => d.report)).toHaveLength(1);
+    expect(later[3]).toMatchObject({ report: true });
+  });
+
+  test("a sustained contended outage sends a reminder after the window", () => {
+    let now = 0;
+    const policy = new HttpFailurePolicy({ now: () => now });
+    expect(burst(policy, 4).filter((d) => d.report)).toHaveLength(1);
+    now = MONITOR_REMINDER_MS;
+    expect(policy.note("capacity-poll", contended)).toMatchObject({ report: true, reminder: true });
+    expect(policy.note("capacity-poll", contended).report).toBe(false);
+  });
+
+  test("transport and timeout failures still report on the first failure", () => {
+    const policy = new HttpFailurePolicy({ now: () => 0 });
+    expect(policy.note("page", new ManagedDatabaseError("08006", true))).toMatchObject({ status: 503, report: true });
+    expect(policy.note("push", new ManagedDatabaseError("57014", true, true))).toMatchObject({ status: 503, report: true });
+    expect(policy.note("page", new ManagedDatabaseError("08006", true)).report).toBe(false);
+  });
+
+  test("a genuine defect still answers 500 and reports every time", () => {
+    const policy = new HttpFailurePolicy({ now: () => 0 });
+    expect([1, 2, 3].map(() => policy.note("capacity-poll", new ManagedDatabaseError("42P01"))).every((d) => d.status === 500 && d.report)).toBe(true);
   });
 });

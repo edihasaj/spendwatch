@@ -106,10 +106,18 @@ when their connection died they retry once on the fresh connection the holder
 opens; a statement timeout or SQL error is never retried, and writes are never
 replayed. A request that still meets a temporary state (`managed-transport`,
 `managed-timeout`, `managed-lock-contention`, `managed-writer-deferred` or
-`sqlite-busy`) answers 503 with `Retry-After: 5`. Its `spendwatch.http.failure`
-report is sent once per route and category per outage, then once per 30 minutes
-while it lasts; a successful request on the route ends the outage. Other
-failures answer 500 and report every time. Each report carries the route in
+`sqlite-busy`) answers 503 with `Retry-After: 5`. A lost socket or a timeout
+reports `spendwatch.http.failure` once per route and category per outage, then
+once per 30 minutes while it lasts; a successful request on the route ends the
+outage. Writer-lock contention (`managed-lock-contention`,
+`managed-writer-deferred` and `sqlite-busy`) is a brief burst that the client
+already retries, so it reports only at the fourth consecutive contended failure
+on that route with no success in between. Once it has reported, the same route
+and category cannot report again for 30 minutes, even when successes separated
+two bursts, and a contended outage that lasts longer than that sends a reminder.
+This is the same rule the capacity monitor applies, and it replaced a report for
+every short burst (SPENDWATCH-4: about four `55P03` events a day on
+`capacity-poll`). Other failures answer 500 and report every time. Each report carries the route in
 `operation` (`http.<route>` from a closed list), the `category`, the `status`
 and the SQLSTATE in `code`. Before this, every failed request reported with only
 its method, and the first read after a connection died always failed.

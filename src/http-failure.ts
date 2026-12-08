@@ -9,11 +9,17 @@
  *
  * Here an idempotent read retries once on a fresh connection after the socket died, and a
  * failure is classified with the capacity monitor's closed vocabulary. A temporary database
- * state answers 503 with `Retry-After` and reports once per route and category per outage,
- * with a reminder while it lasts. Anything else still answers 500 and reports every time,
+ * state answers 503 with `Retry-After`. A lost socket or a timeout reports once per route and
+ * category per outage, with a reminder while it lasts. Writer-lock contention (`55P03`, a
+ * deferred writer, SQLite busy) is a brief burst the client already retries, so it reports only
+ * at the fourth consecutive contended failure on the route, and then at most once per reminder
+ * window even when a success separated two bursts, as the capacity monitor does. A sustained
+ * contended outage still sends a reminder per window. Anything else still answers 500 and reports every time,
  * now with the route, category and exact SQLSTATE. Raw error text never leaves this module.
  */
-import { classifyMonitorError, MONITOR_REMINDER_MS, type MonitorFailureCategory } from "./monitor-failure-policy";
+import {
+  classifyMonitorError, CONTENTION_ESCALATION_THRESHOLD, MONITOR_REMINDER_MS, type MonitorFailureCategory,
+} from "./monitor-failure-policy";
 
 /** Closed vocabulary of dashboard routes; nothing from the request path is reported. */
 export type HttpRoute =
@@ -41,6 +47,12 @@ const TEMPORARY_CATEGORIES = new Set<MonitorFailureCategory>([
   "managed-writer-deferred",
   "sqlite-busy",
 ]);
+
+const CONTENTION_CATEGORIES = new Set<string>(["managed-lock-contention", "managed-writer-deferred", "sqlite-busy"]);
+
+function isContentionKey(key: string): boolean {
+  return CONTENTION_CATEGORIES.has(key.slice(key.indexOf(":") + 1));
+}
 
 /** Seconds a client should wait before retrying a request that met a temporary state. */
 export const HTTP_RETRY_AFTER_SECONDS = 5;
@@ -73,13 +85,20 @@ export interface HttpFailureDecision {
 }
 
 interface Episode {
-  reportedAtMs: number;
+  /** When this route and category last reported; contention keeps it across successes. */
+  reportedAtMs?: number;
+  /** Consecutive contended failures since the last success on the route. */
+  consecutive: number;
+  /** A report was already sent in the current outage, so the next one is a reminder. */
+  reportedInOutage: boolean;
 }
 
 /**
- * Per route and category: the first temporary failure of an outage reports, repeats stay
- * quiet, and a still-failing outage reports again once per `reminderMs`. A successful
- * request on the route ends its outages. Bounded by the closed vocabularies above.
+ * Per route and category. A lost socket or timeout reports on the first failure of an outage,
+ * stays quiet on repeats, and reminds once per `reminderMs`; a successful request on the route
+ * ends the outage. Contention waits for `CONTENTION_ESCALATION_THRESHOLD` consecutive failures,
+ * and its report time survives successes so bursts cannot report more than once per
+ * `reminderMs`. Bounded by the closed vocabularies above.
  */
 export class HttpFailurePolicy {
   private readonly now: () => number;
@@ -103,19 +122,32 @@ export class HttpFailurePolicy {
     if (!temporary) return { ...base, status: 500, report: true, reminder: false };
     const key = `${route}:${classified.category}`;
     const now = this.now();
-    const episode = this.episodes.get(key);
+    let episode = this.episodes.get(key);
     if (!episode) {
-      this.episodes.set(key, { reportedAtMs: now });
-      return { ...base, status: 503, report: true, reminder: false };
+      episode = { consecutive: 0, reportedInOutage: false };
+      this.episodes.set(key, episode);
     }
-    const reminder = now - episode.reportedAtMs >= this.reminderMs;
-    if (reminder) episode.reportedAtMs = now;
-    return { ...base, status: 503, report: reminder, reminder };
+    episode.consecutive++;
+    const due = episode.reportedAtMs === undefined || now - episode.reportedAtMs >= this.reminderMs;
+    const ready = classified.contention ? episode.consecutive >= CONTENTION_ESCALATION_THRESHOLD : true;
+    const report = ready && due;
+    const reminder = report && episode.reportedInOutage;
+    if (report) {
+      episode.reportedAtMs = now;
+      episode.reportedInOutage = true;
+    }
+    return { ...base, status: 503, report, reminder };
   }
 
   succeeded(route: HttpRoute): void {
-    for (const key of this.episodes.keys()) {
-      if (key.startsWith(`${route}:`)) this.episodes.delete(key);
+    for (const [key, episode] of this.episodes) {
+      if (!key.startsWith(`${route}:`)) continue;
+      // Contention keeps its report time so the rate bound spans bursts; the rest is forgotten.
+      if (episode.reportedAtMs === undefined || !isContentionKey(key)) this.episodes.delete(key);
+      else {
+        episode.consecutive = 0;
+        episode.reportedInOutage = false;
+      }
     }
   }
 }
