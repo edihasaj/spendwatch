@@ -74,9 +74,9 @@ function headlineBlock(row: GeminiQuotaRow, rows: GeminiQuotaRow[], updatedAt: s
   const readAt = updatedAt ? Date.parse(updatedAt) : nowMs;
   const weekly = antigravityWeeklyCapped(row, Number.isFinite(readAt) ? readAt : nowMs);
   const spent = weekly
-    ? `<strong title="The weekly limit is reached; the pool refills at the weekly reset">Weekly limit reached</strong>`
+    ? `<strong class="word" title="The weekly limit is reached; the pool refills at the weekly reset">Weekly limit reached</strong>`
     : row.usedPercent >= 100
-    ? `<strong title="This allowance is used up">Ran out</strong>`
+    ? `<strong class="word" title="This allowance is used up">Ran out</strong>`
     : `<strong>${left}% left</strong>`;
   // Only official duration buckets support the same pacing math as Codex and Claude.
   // An idle timer or a legacy nominal cycle must not invent a marker.

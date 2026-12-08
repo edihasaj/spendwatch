@@ -216,6 +216,9 @@ The collector discovers the two named T3 provider profiles in place, under
 T3 supplies the **Gemini Primary** and **Gemini Secondary** profile names.
 The Capacity page keeps Gemini Primary with the main provider cards and places
 Gemini Secondary on the final row after Claude Tertiary and Codex Tertiary.
+Claude, Codex and Gemini cards with two quota windows show them side by side;
+with three or more, the card also spans two grid columns, so the board fits a
+14-inch or 16-inch laptop screen without scrolling.
 When a GateFox home holds the same login, its sign-in supplies the read and
 the T3 profile still supplies the name. On each collector, Spendwatch prefers
 the active T3-managed executable and otherwise looks for the standalone

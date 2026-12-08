@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Fit the whole Capacity board on a 14-inch or 16-inch MacBook screen. Quota windows in one card now
+  sit side by side, a card with three or more windows (Gemini Primary) spans two columns, cards in a row
+  share one height, and the remaining-percentage figures are larger.
 - Place Gemini Secondary on the spare-account row after Claude Tertiary and Codex Tertiary.
 - Stop paging on routine archive reconnects. `spendwatch.cli.archive-unavailable` was reported once per
   CLI process, about once a minute, so a single reconnect blip became a GlitchTip warning. The CLI

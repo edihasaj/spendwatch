@@ -901,6 +901,15 @@ function unreadableLimitBlock(
 }
 
 
+// Quota windows sit side by side so the whole board fits a laptop screen: a card
+// with two windows splits them inside its column, and one with three or more
+// (Gemini's model pools) also spans two columns. Balance and token cards stack.
+function quotaWindowLayout(provider: CapacityProvider, limits: string): string {
+  if (provider !== "claude" && provider !== "codex" && provider !== "gemini") return "";
+  const windows = limits.split('<section class="limit').length - 1;
+  return windows >= 3 ? " split wide" : windows === 2 ? " split" : "";
+}
+
 function accountCard(account: CodexLimitAccount, index: number, nowMs: number, plans: AccountUtilizationPlan[] = [], newRow = false): string {
   const accountKey = `${account.provider}:${account.email.toLowerCase()}`;
   const name = account.name ?? (account.provider === "qwen" ? "Local Qwen" : account.provider === "lokai" ? account.email : providerLabel(account.provider));
@@ -909,13 +918,15 @@ function accountCard(account: CodexLimitAccount, index: number, nowMs: number, p
   const credits = creditLines(account, nowMs)
     .map((line) => `<span class="credits" title="${esc(line.title)}">${esc(line.text)}</span>`)
     .join("");
-  return `<article class="account-card provider-${account.provider}${newRow ? " row-start" : ""}" data-account-key="${esc(accountKey)}" tabindex="-1" aria-label="${esc(name)}" style="--delay:${index * 60}ms;--accent:${providerAccent(account.provider)}">
+  const limits = providerLimits(account, nowMs);
+  const layout = quotaWindowLayout(account.provider, limits);
+  return `<article class="account-card provider-${account.provider}${layout}${newRow ? " row-start" : ""}" data-account-key="${esc(accountKey)}" tabindex="-1" aria-label="${esc(name)}" style="--delay:${index * 60}ms;--accent:${providerAccent(account.provider)}">
     <header class="account-head">
       <div class="identity">${showProvider ? `<span class="provider-label">${provider}</span>` : ""}<h2>${esc(name)}</h2>${name === account.email ? "" : `<span class="account-email">${esc(account.email)}</span>`}</div>
       <div class="account-meta"><strong>${esc(account.plan)}</strong><span class="updated" data-captured="${esc(account.updatedAt ?? "")}" title="Provider capture time">${account.updatedAt ? "Captured recently" : "Capture time unavailable"}</span></div>
     </header>
     <div class="account-credits">${credits}</div>
-    <div class="limits">${providerLimits(account, nowMs)}</div>
+    <div class="limits">${limits}</div>
     ${account.provider === "gemini" ? "" : plans.map(renderCapacityPlan).join("")}
   </article>`;
 }
@@ -1002,7 +1013,7 @@ ${THEME_HEAD_HTML}
 <style>
 :root{--bg:#0a0c0f;--surface:#11151a;--raised:#151a20;--line:#29313a;--ink:#f2f5f7;--muted:#89939d;--cyan:#68d5dc;--cyan2:#2aa7b3;--good:#75d598;--warn:#f2bd64;--danger:#f27b70}
 *{box-sizing:border-box}html{-webkit-text-size-adjust:100%}body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font-family:"Manrope",sans-serif;background-image:linear-gradient(var(--grid,rgba(255,255,255,.018)) 1px,transparent 1px),linear-gradient(90deg,var(--grid,rgba(255,255,255,.018)) 1px,transparent 1px),radial-gradient(800px 500px at 50% -180px,rgba(104,213,220,.13),transparent 70%);background-size:38px 38px,38px 38px,auto}
-.shell{width:min(1460px,calc(100% - 36px));margin:0 auto;padding:18px 0 32px}.topbar{display:flex;align-items:center;gap:20px;padding-bottom:14px;border-bottom:1px solid var(--line)}
+.shell{width:min(1680px,calc(100% - 36px));margin:0 auto;padding:18px 0 32px}.topbar{display:flex;align-items:center;gap:20px;padding-bottom:14px;border-bottom:1px solid var(--line)}
 .brand{font-family:"Fragment Mono",monospace;font-size:14px;letter-spacing:-.04em}.brand b{color:var(--cyan);font-weight:400}.nav{display:flex;gap:5px;margin-left:18px;padding:4px;background:var(--nav-bg,#0d1014);border:1px solid var(--line,#20262d);border-radius:9px}.nav a{padding:7px 11px;border-radius:6px;color:var(--muted);text-decoration:none;font-size:12px;font-weight:600}.nav a.active{color:var(--ink);background:var(--raised)}
 .top-actions{margin-left:auto;display:flex;align-items:center;gap:8px}.button.icon{display:grid;place-items:center;width:38px;height:38px;padding:0;font-size:16px;line-height:1}.button.icon[aria-busy=true]{animation:spin 1s linear infinite}.menu{position:relative}.menu summary{list-style:none}.menu summary::-webkit-details-marker{display:none}.menu-list{position:absolute;right:0;top:calc(100% + 6px);z-index:20;display:flex;flex-direction:column;gap:4px;min-width:170px;padding:6px;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:0 14px 40px rgba(0,0,0,.35)}.menu-list .button{text-align:left;border-color:transparent;background:none}.menu-list .button:hover{border-color:var(--line);transform:none}.menu-list .button[hidden]{display:none}.button{appearance:none;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:8px;padding:9px 12px;font:600 12px "Manrope",sans-serif;cursor:pointer;text-decoration:none;transition:border-color .15s,transform .15s}.button:hover{border-color:#52606d;transform:translateY(-1px)}.button.primary{border-color:rgba(104,213,220,.5);background:rgba(104,213,220,.09);color:var(--accent-text,#bdf5f7)}.button.push-on{border-color:rgba(117,213,152,.48);color:var(--positive-text,#bdf2ce);background:rgba(117,213,152,.08)}
 .summary{display:flex;align-items:baseline;justify-content:space-between;gap:20px;padding:20px 0 10px}.summary h1{font-size:22px;line-height:1;letter-spacing:-.045em;margin:0}.summary span{color:var(--muted);font:12px "Fragment Mono",monospace}.planning{display:flex;align-items:center;justify-content:flex-end;margin-bottom:14px;padding:8px 11px;background:var(--surface,rgba(17,21,26,.8));border:1px solid var(--line);border-radius:10px}.planning:empty{display:none}.sources{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px 12px;min-width:0}.source{display:flex;align-items:center;gap:5px;white-space:nowrap;color:var(--muted);font:10px "Fragment Mono",monospace}.source i{width:6px;height:6px;border-radius:50%;background:var(--good)}.source.snapshot i{background:var(--subtle,#6f7a83)}.source.stale i{background:var(--warn)}.source.offline i,.source.error i{background:var(--danger)}.source b{color:var(--secondary,#c8d0d6);font-weight:400}.source em{font-style:normal}

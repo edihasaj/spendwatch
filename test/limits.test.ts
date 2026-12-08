@@ -866,6 +866,18 @@ describe("compact capacity cards", () => {
     }]);
     expect(html).toContain('<span class="provider-label">Codex</span><h2>&lt;Work &amp; friends&gt;</h2>');
   });
+
+  test("quota windows sit side by side, and a card with three or more spans two columns", () => {
+    const window = (usedPercent: number, windowMinutes: number) => ({ usedPercent, windowMinutes, resetsAt: "2026-11-20T00:00:00Z" });
+    const html = renderLimitsHtml([
+      { provider: "claude", name: "Both", email: "both@example.com", plan: "Max", devices: [], session: window(10, 300), weekly: window(20, 10080) },
+      { provider: "codex", name: "Weekly", email: "weekly@example.com", plan: "Pro", devices: [], weekly: window(20, 10080) },
+      { provider: "openrouter", name: "Router", email: "router@example.com", plan: "Pay as you go", devices: [], session: window(10, 300), weekly: window(20, 10080) },
+    ], { generatedAt: Date.parse("2026-11-17T20:00:00Z") });
+    const classes = [...html.matchAll(/<article class="account-card ([^"]+)"/g)].map((match) => match[1]);
+    expect(classes).toEqual(["provider-claude split", "provider-codex", "provider-openrouter"]);
+    expect(html).toContain(".account-card.wide{grid-column-end:span 2}");
+  });
 });
 
 describe("Claude profiles name and order accounts", () => {

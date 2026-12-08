@@ -183,7 +183,7 @@ describe("Antigravity weekly ledger", () => {
     const quota = geminiQuotaFromRows([row("antigravity-gemini", 10, "2026-11-28T05:00:00Z"), capped])!;
     quota.week = week;
     const card = geminiLimits({ gemini: quota, updatedAt: new Date(NOW).toISOString() }, NOW);
-    expect(card).toContain("Weekly limit reached");
+    expect(card).toContain('<strong class="word" title="The weekly limit is reached; the pool refills at the weekly reset">Weekly limit reached</strong>');
     expect(card).toContain("Claude &amp; GPT 2 windows · weekly limit hit");
   });
 
