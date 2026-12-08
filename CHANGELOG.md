@@ -2,6 +2,12 @@
 
 ## Unreleased
 - Place Gemini Secondary on the spare-account row after Claude Tertiary and Codex Tertiary.
+- Stop paging on routine archive reconnects. `spendwatch.cli.archive-unavailable` was reported once per
+  CLI process, about once a minute, so a single reconnect blip became a GlitchTip warning. The CLI
+  now keeps a consecutive-failure count in `$SPENDWATCH_SERVER_ROOT/.archive-outage.json`, reports
+  from the third consecutive transient failure and then at most every 30 minutes, and clears the
+  count after a command that opened the managed archive completes. The retry line and exit code 69
+  are unchanged. See `docs/managed-database.md`.
 - Count Antigravity CLI (`agy`) sessions in Gemini spend. `spendwatch report --agent gemini` ignored
   them entirely — a week of `agy` turns read as $0.007 while dozens of conversations sat unread. Each
   `conversations/<uuid>.db` under a T3 Antigravity provider directory or `~/.gemini/antigravity-cli`

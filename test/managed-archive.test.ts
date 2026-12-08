@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PgConnection } from "../src/managed/libpq";
 import { quoteIdentifier } from "../src/managed/sql-tokens";
-import { Database } from "../src/database";
+import { Database, managedArchiveOpened } from "../src/database";
 import { writeCapacitySnapshot, loadCapacityHistory } from "../src/capacity-db";
 import { archiveCapacityHistory, restoreCapacityArchive } from "../src/capacity-archive";
 import { archiveFingerprints } from "../src/managed/archive-snapshot";
@@ -85,6 +85,15 @@ suite("managed history archives", () => {
         });
         expect(loadCapacityHistory(database, now).sampleCount).toBe(6);
       } finally { supervisor.stop(true); }
+    });
+  });
+
+  test("records that the process opened the managed archive", async () => {
+    // The CLI clears the archive-outage count only after a command that used the archive, so
+    // opening the configured managed database must mark the process.
+    await fixture(async (database) => {
+      const db = new Database(database);
+      try { expect(managedArchiveOpened()).toBe(true); } finally { db.close(); }
     });
   });
 

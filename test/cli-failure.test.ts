@@ -49,8 +49,11 @@ function sinks() {
 describe("CLI failure boundary", () => {
   test("an affirmed archive outage is a sanitized retry and never a crash report", async () => {
     const { reports, stderr, sink } = sinks();
+    // The gate is pinned reportable here: this case is about what a report says, and the
+    // cadence has its own cases below plus test/archive-outage-gate.test.ts.
     const exit = await handleCliFailure(new ManagedDatabaseError("08006", true, true),
-      ["report", "--sqlite", "/data/spendwatch.db"], sink);
+      ["report", "--sqlite", "/data/spendwatch.db"],
+      { ...sink, shouldReportArchiveOutage: () => true });
     expect(exit).toBe(TEMPORARY_DATABASE_FAILURE_EXIT_CODE);
     expect(reports.map((entry) => entry.event)).toEqual([ARCHIVE_UNAVAILABLE_EVENT]);
     // Visible to the operator as a warning, not as a defect.
@@ -61,6 +64,40 @@ describe("CLI failure boundary", () => {
     expect(stderr[0]).toContain("archive database temporarily unavailable (08006)");
     expect(stderr[0]).toContain("retry later");
     expect(stderr[0]).not.toContain("Managed database operation failed");
+  });
+
+  test("a gated outage still retries but sends no warning", async () => {
+    const { reports, stderr, sink } = sinks();
+    const exit = await handleCliFailure(new ManagedDatabaseError("08006", true, true), ["report"],
+      { ...sink, shouldReportArchiveOutage: () => false });
+    // The operator still gets the retry: same line, same exit code...
+    expect(exit).toBe(TEMPORARY_DATABASE_FAILURE_EXIT_CODE);
+    expect(stderr).toEqual([
+      "spendwatch: archive database temporarily unavailable (08006); retry later\n",
+    ]);
+    // ...and an isolated blip between scheduled runs reaches nobody.
+    expect(reports).toEqual([]);
+  });
+
+  test("by default the warning follows the on-disk consecutive-failure count", async () => {
+    // The gate is process-local state on disk, because every CLI command is its own process.
+    const root = tempDir("spendwatch-cli-outage-gate-");
+    const previous = process.env.SPENDWATCH_SERVER_ROOT;
+    process.env.SPENDWATCH_SERVER_ROOT = root;
+    try {
+      const events: string[] = [];
+      // Three separate scheduled runs, one process each.
+      for (let run = 0; run < 3; run++) {
+        const { reports, sink } = sinks();
+        expect(await handleCliFailure(new ManagedDatabaseError("08006", true, true), ["report"], sink))
+          .toBe(TEMPORARY_DATABASE_FAILURE_EXIT_CODE);
+        events.push(...reports.map((entry) => entry.event));
+      }
+      expect(events).toEqual([ARCHIVE_UNAVAILABLE_EVENT]);
+    } finally {
+      if (previous === undefined) delete process.env.SPENDWATCH_SERVER_ROOT;
+      else process.env.SPENDWATCH_SERVER_ROOT = previous;
+    }
   });
 
   test("only a SQLSTATE we typed is ever echoed", () => {
@@ -215,7 +252,10 @@ function archivedReport(root: string): string {
  */
 async function runCli(args: string[], env: Record<string, string | undefined>) {
   const childEnv: Record<string, string | undefined> = { ...process.env, ...env };
-  for (const key of ["SPENDWATCH_SENTRY_DSN", "SPENDWATCH_CAPTURE_GUARDS", "SPENDWATCH_TEST_PG_CONFIG"]) {
+  // A machine that runs the managed server exports SPENDWATCH_SERVER_ROOT; the child would
+  // then gate its first outage warnings behind that real count instead of reporting.
+  for (const key of ["SPENDWATCH_SENTRY_DSN", "SPENDWATCH_CAPTURE_GUARDS", "SPENDWATCH_TEST_PG_CONFIG",
+    "SPENDWATCH_SERVER_ROOT"]) {
     if (!(key in env)) delete childEnv[key];
   }
   const child = Bun.spawn([process.execPath, join(ROOT, "src", "cli.ts"), ...args], {

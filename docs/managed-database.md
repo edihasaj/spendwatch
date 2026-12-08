@@ -137,11 +137,16 @@ diagnostic — read once, bounded, matched on its host/location line only and th
 discarded — reports a socket-level refusal or reset. The entrypoint treats those
 as a retryable condition rather than a defect: instead of reporting
 `spendwatch.cli.failure` and rethrowing a raw crash, it writes one line carrying
-only the SQLSTATE the managed layer chose, reports a single
-`spendwatch.cli.archive-unavailable` event at `warning`, and exits 69
-(`EX_UNAVAILABLE`) so the next scheduled run retries. The supervisor bounds how
-often that run happens and the reporter groups the event into one issue, so a
-prolonged outage keeps reporting instead of going quiet.
+only the SQLSTATE the managed layer chose and exits 69 (`EX_UNAVAILABLE`) so the
+next scheduled run retries. The `spendwatch.cli.archive-unavailable` event is
+reported at `warning`, but only from the third consecutive transient failure, and
+then at most once every 30 minutes while the outage lasts. Every CLI command is its own process launched
+about once a minute, so the count has to survive between them: a command that
+opened the archive and completed resets it (commands that never open it, such as
+input validation, leave it alone), an isolated blip that recovers on its own never reports, and
+a prolonged outage keeps reporting instead of going quiet. The count lives in
+`.archive-outage.json` under `SPENDWATCH_SERVER_ROOT`; without that variable
+there is nowhere to count, and every failure reports as before.
 
 That classification is affirmative and never the default, because
 `PQconnectPoll` reports every connect-phase failure the same generic way. A wrong

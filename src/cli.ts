@@ -43,6 +43,8 @@ import { discover } from "./sources";
 import { configuredCaptureDir, historyCoverageOptions, publishCaptures, captureRefsForReports } from "./capture-cli";
 import { reportOperationalError } from "./telemetry";
 import { handleCliFailure } from "./cli-failure";
+import { recordArchiveSuccess } from "./archive-outage-gate";
+import { managedArchiveOpened } from "./database";
 
 interface Args {
   cmd: "report" | "watch" | "limits" | "guard" | "server" | "push-test" | "capacity-history-export" | "capacity-current";
@@ -616,6 +618,12 @@ if (routeExit !== undefined) {
 const argv = process.argv.slice(2);
 try {
   await runCli(argv);
+  // A command that opened the managed archive and completed proves any outage before it is
+  // over: clear the consecutive-failure count so the next outage earns its warning again.
+  // Commands that never opened the archive leave the count alone; the production job runs
+  // archive-free input validation before every archive write, and letting those clear it
+  // would hold a sustained outage below the threshold forever.
+  if (managedArchiveOpened()) recordArchiveSuccess();
 } catch (error) {
   // The managed layer affirmed the archive is briefly unreachable: write one sanitized
   // line, keep a bounded warning visible to the operator, and exit for the next scheduled

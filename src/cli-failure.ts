@@ -12,6 +12,7 @@
 // because silently exiting retry-later on a bad credential would hide a real outage.
 // Ordinary SQL errors (constraint violations, bad input) were never transport-flagged
 // and native SQLite never produces these errors at all, so both are unchanged.
+import { recordArchiveFailure } from "./archive-outage-gate";
 import { ManagedDatabaseError } from "./managed/libpq";
 import type { TelemetryOptions } from "./telemetry";
 
@@ -20,8 +21,9 @@ export const TEMPORARY_DATABASE_FAILURE_EXIT_CODE = 69;
 
 /**
  * The event for a temporarily unreachable archive. It is reported at `warning` under its
- * own name so a routine reconnect stays visible to the operator without joining, or
- * being mistaken for, the `spendwatch.cli.failure` issue that means a real defect.
+ * own name so a real outage stays visible to the operator without joining, or being
+ * mistaken for, the `spendwatch.cli.failure` issue that means a real defect. It is gated on
+ * the consecutive-failure count in `archive-outage-gate`, so one reconnect blip stays quiet.
  */
 export const ARCHIVE_UNAVAILABLE_EVENT = "spendwatch.cli.archive-unavailable";
 
@@ -59,13 +61,19 @@ export interface CliFailureSink {
     options?: TelemetryOptions,
   ) => Promise<unknown>;
   writeStderr: (line: string) => void;
+  /**
+   * Whether this transient failure is worth a report, injected so the boundary is testable
+   * without touching disk. Defaults to the persistent consecutive-failure gate.
+   */
+  shouldReportArchiveOutage?: () => boolean;
 }
 
 /**
  * The entrypoint's one failure decision. An affirmed temporary failure writes a single
- * sanitized line and a bounded warning, then yields the retryable exit code; every other
- * error is reported under `spendwatch.cli.failure` and left for the caller to rethrow,
- * exactly as before. Returns undefined when the caller should rethrow.
+ * sanitized line and yields the retryable exit code, and warns only when the outage gate
+ * says the failure is reportable; every other error is reported under
+ * `spendwatch.cli.failure` and left for the caller to rethrow, exactly as before.
+ * Returns undefined when the caller should rethrow.
  */
 export async function handleCliFailure(
   error: unknown,
@@ -76,12 +84,16 @@ export async function handleCliFailure(
   if (isTemporaryDatabaseFailure(error)) {
     const { message, exitCode } = temporaryDatabaseFailure(error);
     sink.writeStderr(message + "\n");
-    // One warning per failed command. The launch supervisor already bounds how often the
-    // writer is retried, and the reporter groups this event into a single issue, so a
-    // prolonged outage keeps reporting instead of going quiet.
-    await sink.report(ARCHIVE_UNAVAILABLE_EVENT, error, {
-      command, component: "managed-archive", status: "unavailable",
-    }, { level: "warning" });
+    // Every CLI command is a separate process, so the count that decides this has to span
+    // processes: it reports from the third consecutive transient failure and then at most
+    // once per interval while the outage lasts, and a command that completes clears it. A
+    // routine blip that recovers between runs stays quiet; a sustained outage keeps
+    // reporting. The retry line and exit code above are unaffected either way.
+    if ((sink.shouldReportArchiveOutage ?? recordArchiveFailure)()) {
+      await sink.report(ARCHIVE_UNAVAILABLE_EVENT, error, {
+        command, component: "managed-archive", status: "unavailable",
+      }, { level: "warning" });
+    }
     return exitCode;
   }
   await sink.report("spendwatch.cli.failure", error, { command });
