@@ -63,6 +63,8 @@ bin/spendwatch server --input limits.json --sqlite spendwatch.db --public-dir pu
 bin/spendwatch capacity-current --provider claude   # live Claude 5h/weekly windows
 bin/spendwatch capacity-current --provider gemini   # live Gemini Pro/Flash allowance
 bin/spendwatch capacity-current --provider local    # Local Qwen card (or qwen)
+bin/spendwatch antigravity-login --profile secondary # sign a Gemini Primary/Secondary profile in again
+bin/spendwatch antigravity-status --json             # Gemini profiles signed in as another account, or with no sign-in
 bin/spendwatch capacity-history-export --label studio > capacity-history.jsonl
 bin/spendwatch report                       # compiled binary (bun run build)
 ```
@@ -385,9 +387,13 @@ Collection must still run periodically to keep capacity current; refreshing the
 browser only renders stored readings. A capacity-only worker can run separately
 from transcript and spend-history collection.
 
-Collectors may also emit sanitized `authentication-required` records. The
+Collectors may also publish sanitized `authentication-required` records. The
 dashboard then shows provider-specific sign-in links for Codex or Claude
-and opens the matching local setup command. API credentials and OAuth
+and opens the matching local setup command. A Gemini profile signed in as
+another account, or pinned with no readable sign-in, gets the exact
+`spendwatch antigravity-login --profile <name>` command instead. Collectors
+take those records from `spendwatch antigravity-status --json`, which
+`capacity-current --provider gemini` does not print. API credentials and OAuth
 tokens remain on the source machine.
 
 With `--sqlite`, every capacity check is appended to `capacity_history` and

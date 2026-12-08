@@ -4,6 +4,7 @@ import { NOTIFICATION_BADGE, NOTIFICATION_ICON } from "./branding";
 import { loadCapacityDashboard } from "./capacity-dashboard";
 import { createCapacityPageRenderer } from "./capacity-page";
 import { handleCapacityPoll, ReconnectingPollStore } from "./capacity-poll";
+import { handleSignInPublish } from "./antigravity-signin-store";
 import { recordPollReading } from "./capacity-poll-history";
 import {
   PushStore, ReconnectingPushStore, type PendingPushDelivery, type StoredPushSubscription,
@@ -244,6 +245,12 @@ export async function serveDashboard(options: DashboardServerOptions): Promise<n
         ).get(JSON.stringify([device]))));
         httpFailures.succeeded(route);
         return json({ afterMs: Math.max(0, (row?.sampled_at_ms ?? 0) - 2 * 86_400_000) });
+      }
+      if (url.pathname === "/api/capacity/poll/signin" && request.method === "POST") {
+        if (!postAllowed(request)) return json({ error: "same-origin JSON required" }, 403);
+        const response = await handleSignInPublish(request, capacityPolls);
+        httpFailures.succeeded(route);
+        return response;
       }
       if (["/api/capacity/poll/claim", "/api/capacity/poll/complete", "/api/capacity/poll/publish"].includes(url.pathname) &&
           request.method === "POST") {

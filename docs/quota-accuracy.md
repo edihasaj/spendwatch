@@ -3,6 +3,8 @@ summary: "Quota readings preserve one provider pool, real timestamps, and coordi
 read_when:
   - Changing Codex or Claude capacity collection.
   - Changing Gemini capacity collection or the Gemini quota card.
+  - Changing the Antigravity sign-in, the T3 profile account pins, or `spendwatch antigravity-login`.
+  - Changing how a swapped or signed-out Antigravity profile reaches the hosted Capacity page (the poll coordinator's sign-in route).
   - Investigating a mismatch between Spendwatch and a provider quota page.
   - Changing capacity poll coordination or snapshot persistence.
   - Changing the Local Qwen capacity card.
@@ -250,6 +252,192 @@ The historic five-hour window ledger is kept independently of the official
 weekly bucket. Legacy snapshots remain readable, including their historical
 weekly-cap indication. Future weekly readings use the reported fraction and
 reset time directly.
+
+### Shared keychain and account pins
+
+`agy` 1.5.25 keeps one login-keychain item (service `gemini`, account
+`antigravity`) that every T3 Antigravity profile shares. It reads that item
+before the profile's own `antigravity-oauth-token` file, even with
+`AGY_ACP_FORCE_FILE_STORAGE=1`. A refresh in one profile can therefore write
+another account's token into the other profile's file. On 8 December 2026 the
+Secondary profile (`edi@joinfella.com`) was rewritten to `edihasaj@gmail.com`.
+
+T3's `SSH_CONNECTION` workaround used to keep agy off that keychain item. It no
+longer prevents the read. So a profile can be swapped again at its next T3 start,
+even right after `antigravity-login` has written a correct sign-in to its file.
+The profile file then names the pinned account while T3's running sessions
+authenticate as another one. The runtime check below is how that shows up.
+
+Spendwatch keeps each profile's expected account in
+`~/.local/state/spendwatch/antigravity-profiles.json` (0600, in a 0700
+directory; `SPENDWATCH_ANTIGRAVITY_PINS` overrides the path). The file holds
+addresses only, never a token.
+
+| Observed sign-in of a profile | Result |
+| --- | --- |
+| Its own pinned address | Read as usual |
+| No pin yet, and no other profile holds the address | Pinned to that address, then read |
+| No pin yet, but the other profile is pinned to it | Swap: held back, no pin written |
+| A different address from its pin | Swap: held back, the pin is kept |
+| The address pinned to the other profile | Swap: held back, so it never merges into that account |
+| Its file shows the pin, but its newest recent `acp-server` log names another address | Runtime swap: the file is read as usual, and the swap is reported |
+
+The runtime check reads one line from the profile's own agy log. It takes the
+newest `<profile home>/log/acp-server-*.log` modified within the last six hours,
+reads only the last 256 KiB of that file, and uses the last
+`OAuth: authenticated successfully as <address>` line in it. It refuses symbolic
+links and names nothing else from the log. An older log, a log with no such line,
+or no log at all is no signal. Its swap is `via: "runtime"`: the profile's home is
+still scanned, because its file is correct, and the card and banner say
+`T3 is running as <observed> — sign in again`.
+
+A swapped profile's home is not scanned, so its account never merges into the
+other account's card. The other profile keeps its own card. The swap reaches
+these places:
+
+* `capacity-current --provider gemini` prints only quota rows, as it always
+  has. The swap goes to stderr as `gemini capacity account-changed …`.
+* `spendwatch antigravity-status [--json]` lists every profile with a sign-in
+  problem, as `authentication-required` records. A swapped profile carries its
+  expected `account` and `signedInAs` (the address it is actually signed in
+  as). A profile pinned to an account with no readable sign-in carries only the
+  `account`. Records have no `device`, because the collector stamps it. The
+  command reads local sign-in files, pins and the runtime log only, and never
+  contacts Google. Pins follow the same first-sighting rule as the quota read, so
+  the two cannot disagree. It exits 0 whenever the profiles could be judged. A
+  pin that could not be written is named on stderr and does not change the exit
+  code. It exits 1 only when the pin file cannot be read, because then nothing
+  can be judged.
+* Collectors publish those records. Whenever Gemini is read, `refresh-capacity.py`
+  on each Mac runs `antigravity-status --json` whenever a Gemini sign-in exists or
+  a profile is pinned, and adds each record to its limits payload with `device`
+  and `devices` set to its label. Notices ride along with quota rows only: a
+  cycle with no quota row is never marked fresh by notices alone. `export.sh limits`
+  does the same. A binary whose `--help` does not name the command is never asked,
+  and a failed run adds nothing and never fails the cycle. Notices are kept apart
+  from quota rows: a record keyed by profile and account never merges into that
+  account's quota row. A notice never makes a quota batch invalid; a bad quota
+  row still rejects its own provider's batch, as before.
+  A notice clears in two ways: a fresh quota row for its exact account, or a
+  successful status read on that same Mac that no longer reports its exact
+  (profile, account) pair. A notice from another Mac is never retired by this
+  Mac's read.
+* The dashboard reads `signedInAs` from the record, and the expected account's
+  Gemini card says `T3 is running as <address> — sign in again` in place of `Not
+  current`. Its numbers are left as read, and the card text is the only change.
+  A card that is still inside its freshness window keeps its numbers until that
+  window passes. The Authentication required banner names the command that fixes
+  it: `spendwatch antigravity-login --profile <name>`.
+* The hosted page also gets the coordinator path described below, which needs no
+  collector. A notice from a collector and a coordinator state for the same
+  device, profile and account are one notice: the coordinator state wins.
+
+The first sighting is trusted. If a profile was already swapped before any pin
+existed, the pin can record the wrong account; `--expect` in the login command
+below corrects it. A pin file that is unreadable or names one account twice is
+never judged or written: the collector says so and reads as it did before.
+
+### Coordinator sign-in state (hosted Capacity page)
+
+A Mac that runs only `refresh-capacity.py --only-local` for Local Qwen sends no
+collector notices, so a swapped profile there never reached the hosted page.
+Studio is that Mac: it holds both T3 profiles and runs the coordinated Gemini
+poll, which already reads them every two minutes. The poll now reports their
+state too, so no collector upload is needed.
+
+```
+capacity-current --provider gemini            (every 2 min, Studio)
+  └─ review: judge each profile against its pin   (no network)
+       └─ POST /api/capacity/poll/signin, one per pinned profile
+            body: {provider, profile, account, signedInAs?, state, checkedAt}
+                  state = healthy | swapped | signed-out
+                                │
+                                ▼
+hosted server: validate → one row per profile in table antigravity_signin
+                                │
+Capacity page render ───────────┘
+  fresh rows (≤ 10 min old) → CapacityAuthenticationRequirement (with device)
+  merged over the collector's notices for the same device, profile and account
+       swapped   → card: "T3 is running as <observed> — sign in again" + banner
+       signed-out→ card: "Signed out — sign in again" + banner
+       healthy   → no banner (a correct sign-in clears it)
+```
+
+Each state holds the provider, the device, the profile, the pinned account, the
+observed account (only when swapped), the state and a timestamp. The device is
+the Mac's label: `SPENDWATCH_SOURCE_LABEL`, else the `SPENDWATCH_SOURCE_LABEL`
+line of `~/.config/spendwatch/source.env`, else the lowercase short hostname. A
+label that is not valid names no device, and that Mac reports no state. Nothing
+else is sent: no token, path or provider response. The coordinator refuses, with
+400 and no stored change, any other field, an unknown profile, a device label
+that is not `a-z`, `0-9` and hyphens (starting with a letter or digit, at most 63
+characters), a malformed address, a state that does not match its fields (a swap
+must name a different address; a healthy or signed-out state names none), or a
+timestamp more than five minutes ahead. The rows are keyed on (provider, device,
+profile). A newer state replaces its row, and an older one is ignored.
+
+A state is shown for ten minutes. The poll sends every two minutes, so a
+Mac that stops reporting loses its banner within ten minutes instead of keeping
+a stale one. A pinned profile with no readable sign-in is `signed-out`; an
+unpinned profile is not reported, because the first sighting pins it first.
+A swapped profile with no pin (only possible for a profile never pinned) names no
+account, so it has no card to attach to and is not reported.
+
+This path does not replace the collector notices. A full-collector host such as
+macbook-server keeps publishing them, and a notice clears on its own rules. The
+coordinator's own clearing is the `healthy` state, which removes a collector
+notice for the same device, profile and pinned account. Another Mac's notice for
+the same profile is left alone.
+
+`antigravity_signin` is created on first use by the first writer that opens the
+coordinator database, as `capacity_poll` is. It has never been deployed without
+the device column, so nothing needs migrating. See `managed-database.md`.
+
+### Signing a profile in again
+
+```
+spendwatch antigravity-login --profile secondary [--expect edi@joinfella.com] [--no-open] [--timeout 300]
+```
+
+1. The expected account is `--expect`, or the profile's pin. With neither, the
+   command stops and asks for `--expect`.
+2. It refuses a profile whose T3 home does not exist, a sign-in file that is a
+   symbolic link or belongs to another user, and an account pinned to the other
+   profile. Nothing has been changed when it refuses.
+3. It runs the official `agy acp` in a disposable home with a stub keychain
+   (`antigravity-keychain.ts`), so the shared keychain is neither read nor
+   written. agy runs against a disposable gemini directory, not the profile's
+   own, so agy cannot rewrite the profile file while the sign-in is in
+   progress.
+4. It prints the sign-in URL and opens it with `/usr/bin/open` unless
+   `--no-open` is given. Sign in as the expected account.
+5. If the browser cannot reach agy's `http://localhost` listener, paste the
+   whole callback URL into the terminal. The line is delivered only when it is a
+   loopback `http` URL on the port and path agy named, carries that sign-in's
+   `state`, and carries a `code` or an `error`. Any other line is ignored and
+   never echoed.
+6. It reads the new token back from the disposable home, checks that its account
+   is the expected one, and writes it to the profile's file through a 0600
+   temporary file and a rename. It then pins the account and prints the account
+   and tier. The token is never printed.
+7. It kills the agy child and deletes the disposable home, whatever happened.
+   Ctrl-C, SIGTERM and SIGHUP cancel the sign-in the same way, with exit 130,
+   and leave the profile unchanged. An early failure from agy ends the command at
+   once; it does not wait out `--timeout`.
+
+A wrong account exits 1 with `agy signed in as <address>, not <expected>; …
+was not changed`, and the profile file and pin stay as they were.
+
+If the profile file is written but the pin is not, the command exits 1 with
+`… sign-in WAS updated to <address>, but the pin was NOT written`. Run the command
+again to pin it. The profile keeps the new sign-in in the meantime.
+
+After a successful sign-in, a recent session that T3 started earlier can still
+run as another account. The command then prints a `Note:` line. It does not
+restart anything, and the shared keychain is untouched. The runtime check keeps
+reporting the profile until those sessions end, and until the next T3 start reads
+a keychain that names the pinned account. Fixing the keychain is outside this
+command.
 
 ## Local Qwen card
 

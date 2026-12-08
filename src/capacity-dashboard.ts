@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { normalizeCodexLimits, type CapacityProvider, type CodexLimitAccount } from "./limits";
+import { isAccountEmail } from "./gemini-credential";
 
 /**
  * A snapshot is an intentional foreground capture. It is neither a failed
@@ -26,6 +27,8 @@ export interface CapacityAuthenticationRequirement {
   device: string;
   account?: string;
   profile?: string;
+  /** Gemini: the account the profile is actually signed in as, when that is not `account`. */
+  signedInAs?: string;
 }
 
 // A 90-second job, one-minute cadence, and durable import may legitimately
@@ -64,11 +67,13 @@ export function normalizeAuthenticationRequirements(input: unknown): CapacityAut
     if (value.kind !== "authentication-required") continue;
     if (value.provider !== "codex" && value.provider !== "claude" && value.provider !== "gemini") continue;
     if (typeof value.device !== "string" || !value.device.trim()) continue;
+    const signedInAs = typeof value.signedInAs === "string" ? value.signedInAs.trim() : "";
     const requirement: CapacityAuthenticationRequirement = {
       provider: value.provider,
       device: value.device.trim().toLowerCase(),
       account: typeof value.account === "string" && value.account.trim() ? value.account.trim() : undefined,
       profile: typeof value.profile === "string" && value.profile.trim() ? value.profile.trim() : undefined,
+      signedInAs: isAccountEmail(signedInAs) ? signedInAs : undefined,
     };
     latest.set(`${requirement.provider}:${requirement.device}:${requirement.profile ?? "default"}`, requirement);
   }

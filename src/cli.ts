@@ -45,6 +45,8 @@ import { reportOperationalError } from "./telemetry";
 import { handleCliFailure } from "./cli-failure";
 import { recordArchiveSuccess } from "./archive-outage-gate";
 import { managedArchiveOpened } from "./database";
+import { runAntigravityLoginCommand } from "./antigravity-login-cli";
+import { runAntigravityStatusCommand } from "./antigravity-status-cli";
 
 interface Args {
   cmd: "report" | "watch" | "limits" | "guard" | "server" | "push-test" | "capacity-history-export" | "capacity-current";
@@ -212,6 +214,8 @@ function parseArgs(argv: string[]): Args {
 
 usage: spendwatch [report|watch|limits|guard|route|run|eval|capacity|capacity-current|server|push-test|capacity-history-export] [options]
        spendwatch account add PROVIDER [options]
+       spendwatch antigravity-login --profile primary|secondary [options]
+       spendwatch antigravity-status [--json]
 
   report            aggregate past sessions (default)
   watch             live leaderboard, refreshes as sessions write
@@ -222,6 +226,8 @@ usage: spendwatch [report|watch|limits|guard|route|run|eval|capacity|capacity-cu
   eval [JSONL]      replay tasks through the routing policy without model calls
   capacity          archive or restore old capacity history safely
   capacity-current  read live Codex, Claude, Gemini, or OpenRouter capacity from the official account API
+  antigravity-login sign a Gemini Primary or Secondary (T3 Antigravity) profile in again; see --help
+  antigravity-status list Gemini profiles signed in as another account or with no sign-in, as JSON with --json
   server            serve the dashboard and deliver background Web Push alerts
   push-test         send a background test to every enrolled browser
   capacity-history-export
@@ -510,6 +516,8 @@ async function currentCapacity(provider: CapacityProvider | undefined, local = f
     // The line itself is written by the collector's reporter, whose every part is
     // a fixed class, so the terminal never prints text this repo did not choose.
     const { currentGeminiCapacity, reportGeminiFailure } = await import("./gemini-capacity");
+    // A profile signed in as another account is refused here and named on stderr. Its notice is published by the
+    // collector through `antigravity-status`, so stdout stays a list of quota rows only.
     const entries = await currentGeminiCapacity(Date.now(), reportGeminiFailure);
     persistQuotaSnapshot("gemini", entries);
     return entries;
@@ -568,6 +576,14 @@ function watch(a: Args) {
 }
 
 async function runCli(argv: string[]): Promise<void> {
+if (argv[0] === "antigravity-login") {
+  process.exitCode = await runAntigravityLoginCommand(argv) ?? 1;
+  return;
+}
+if (argv[0] === "antigravity-status") {
+  process.exitCode = runAntigravityStatusCommand(argv) ?? 1;
+  return;
+}
 if (argv.length === 1 && argv[0] === "openrouter-prices-refresh") {
   const { refreshOpenRouterPrices } = await import("./openrouter-prices");
   const prices = await refreshOpenRouterPrices();

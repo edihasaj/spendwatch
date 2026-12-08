@@ -10,11 +10,11 @@
 // under its own lock; a collector that saved a rotated grant could strand the
 // stored login. Nothing here returns or logs a token, and a refusal is always a
 // fixed reason, never a path.
-import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { readGatewayConfig, resolveStateDirectory, type GatewayConfigView } from "./gateway-config";
+import { ANTIGRAVITY_PROFILES, antigravityProfileHome, t3AntigravityProfileOf } from "./antigravity-profiles";
 
 /** Refresh this far before the deadline so a slow collect cannot race it. */
 const REFRESH_SKEW_MS = 5 * 60_000;
@@ -47,20 +47,9 @@ export function credentialPath(home: string): string {
   return join(home, ".gemini", "oauth_creds.json");
 }
 
-// T3 keys each Antigravity provider directory by the SHA-256 of its instance ID.
-const T3_ANTIGRAVITY_PROFILES = new Map(
-  ([["antigravity", "primary"], ["antigravity-secondary", "secondary"]] as const).map(([id, profile]) =>
-    [createHash("sha256").update(id).digest("hex"), profile] as const),
-);
-
-function t3AntigravityProfile(home: string): string | undefined {
-  if (basename(home) !== "antigravity-acp") return undefined;
-  return T3_ANTIGRAVITY_PROFILES.get(basename(dirname(home)));
-}
-
 /** Where `agy` keeps its sign-in, including T3's provider-specific app data directory. */
 export function antigravityDirectory(home: string): string {
-  if (t3AntigravityProfile(home)) return home;
+  if (t3AntigravityProfileOf(home)) return home;
   return join(home, ".gemini", "antigravity-cli");
 }
 
@@ -181,6 +170,11 @@ function stringField(source: Record<string, unknown> | undefined, key: string): 
 // account later with no useful message at all.
 const ACCOUNT_PATTERN = /^[^\s@]+@[^\s@]+$/;
 
+/** True for a value shaped like an account label: an address of at most 320 characters. */
+export function isAccountEmail(value: string): boolean {
+  return value.length <= 320 && ACCOUNT_PATTERN.test(value);
+}
+
 /** The signed-in account label, exactly where the CLI keeps it. */
 export function geminiAccountEmail(home: string): string | undefined {
   const accounts = parseJsonObject(readTrusted(join(home, ".gemini", "google_accounts.json"), "label")?.text ?? "");
@@ -210,9 +204,7 @@ export function geminiCredentialHomes(
     const stateDirectory = resolveStateDirectory(config);
     if (stateDirectory) homes.push(join(stateDirectory, "gemini-home"));
   }
-  for (const id of T3_ANTIGRAVITY_PROFILES.keys()) {
-    homes.push(join(base, ".t3", "userdata", "providers", "antigravity", id, "antigravity-acp"));
-  }
+  for (const profile of ANTIGRAVITY_PROFILES) homes.push(antigravityProfileHome(profile, base));
   homes.push(base);
   return [...new Set(homes.map((home) => resolve(home)))];
 }
@@ -280,7 +272,7 @@ export function scanGeminiHomes(homes: string[]): GeminiHomeScan {
   const add = (home: string, email: string, credential: GeminiCredential, signIn: GeminiSignIn) => {
     const key = email.toLowerCase();
     const previous = accounts.get(key);
-    const profile = signIn === "antigravity" ? t3AntigravityProfile(home) : undefined;
+    const profile = signIn === "antigravity" ? t3AntigravityProfileOf(home) : undefined;
     if (!previous || (previous.signIn === "gemini-cli" && signIn === "antigravity")) {
       accounts.set(key, { home, email, credential, signIn, profile });
     } else if (profile) {

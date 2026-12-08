@@ -1,6 +1,38 @@
 # Changelog
 
 ## Unreleased
+- Show a swapped or signed-out T3 Antigravity profile on the hosted Capacity page without a collector. The Gemini poll
+  on a Mac that holds the profiles now reports each pinned profile's sign-in state to the poll coordinator
+  (`POST /api/capacity/poll/signin`) on its two-minute cadence, and the page turns a fresh state into the same banner
+  and card as a collector notice: `T3 is running as <address> — sign in again`, or `Signed out — sign in again`, with the
+  exact `spendwatch antigravity-login --profile <name>` command. A correct sign-in reports `healthy` and clears it, for
+  its own device only. The state carries only the provider, device label, profile, pinned and observed addresses, the
+  state and a timestamp; the coordinator refuses anything else, and a state older than ten minutes is ignored.
+- Detect a T3 Antigravity profile whose running sessions authenticate as another account, even when its sign-in file
+  names the pinned one. `agy` reads the shared login keychain before the profile file, so the swap can recur at the next
+  T3 start after `antigravity-login`. The newest recent `acp-server` log (six hours, last 256 KiB only) names the account
+  the sessions run as, and that is reported through the same notices, banner and card.
+- `antigravity-login` now cancels on SIGTERM and SIGHUP as it does on Ctrl-C, exits promptly after an early refusal from
+  agy instead of waiting out `--timeout`, and says when the profile was updated but its pin was not written.
+- `antigravity-status` exits 0 whenever it could judge the profiles; a pin that cannot be written is named on stderr. Collector-published Gemini notices for the
+  same profile and account are superseded by a fresh coordinator state. See `docs/quota-accuracy.md`.
+- Stop a Gemini Secondary profile from merging into another Google account. `agy` reads one login-keychain item
+  shared by every T3 Antigravity profile before the profile's own file, so a refresh could write Edi's Primary login
+  into the Secondary file, and Spendwatch keyed the two profiles together by email with no word about it. Each
+  profile is now pinned to the account it was first seen with (`~/.local/state/spendwatch/antigravity-profiles.json`,
+  addresses only), and a profile signed in as another account is held back from the scan. The Gemini card for the
+  expected account says `Signed in as <address> — sign in again` instead of `Not current`, and the dashboard names the
+  command that fixes it.
+- Add `spendwatch antigravity-status [--json]`, which lists each Gemini Primary or Secondary profile signed in as
+  another account, or pinned with no readable sign-in, as `authentication-required` records. It reads local sign-in
+  files and pins only and never contacts Google. The Gemini collectors publish these records with their own device,
+  and `export.sh limits` includes them. They are published even when the Gemini quota read itself fails.
+  `capacity-current --provider gemini` prints quota rows only again; a swap is named on stderr.
+- Add `spendwatch antigravity-login --profile primary|secondary [--expect EMAIL] [--no-open] [--timeout SEC]`. It signs
+  one profile in again through the official `agy` in a disposable home with a stub keychain, pastes back a callback
+  URL only when it matches agy's loopback listener, writes the new sign-in to that profile only when it belongs to the
+  expected account, pins it, and removes the agy child and the home however it ends. The profile file and pin are
+  unchanged on any refusal. See `docs/quota-accuracy.md`.
 - Fit the whole Capacity board on a 14-inch or 16-inch MacBook screen. Quota windows in one card now
   sit side by side, a card with three or more windows (Gemini Primary) spans two columns, cards in a row
   share one height, and the remaining-percentage figures are larger.

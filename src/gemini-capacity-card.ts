@@ -9,6 +9,8 @@
 import { paceMarker, renderWindowPace } from "./capacity-card-plan";
 import { windowFreshness } from "./capacity-freshness";
 import { antigravityWeeklyCapped, geminiRowName, geminiWeekSummary, type GeminiQuota, type GeminiQuotaRow } from "./gemini-quota";
+import { antigravityProfileName, isAntigravityProfile } from "./antigravity-profiles";
+import type { CapacityAuthenticationRequirement } from "./capacity-dashboard";
 
 const esc = (value: string) => value.replace(/[&<>"']/g, (char) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -33,6 +35,10 @@ function modelSummary(models: string[]): string {
 export interface GeminiCardAccount {
   gemini?: GeminiQuota;
   updatedAt?: string;
+  /** Set when a T3 profile for this account is signed in as another one, so the card says so instead of "Not current". */
+  signedInAs?: string;
+  /** Set when the T3 profile for this account is signed out, so the card says so instead of "Not current". */
+  signedOut?: boolean;
 }
 
 /**
@@ -54,7 +60,8 @@ function toneFor(remaining: number): string {
 }
 
 /** The headline block: the tightest Pro allowance, or the tightest row at all. */
-function headlineBlock(row: GeminiQuotaRow, rows: GeminiQuotaRow[], updatedAt: string | undefined, nowMs: number): string {
+function headlineBlock(row: GeminiQuotaRow, rows: GeminiQuotaRow[], updatedAt: string | undefined, nowMs: number,
+  sign: Pick<GeminiCardAccount, "signedInAs" | "signedOut">): string {
   const name = geminiRowName(rows, row);
   const freshness = windowFreshness(
     { usedPercent: row.usedPercent, windowMinutes: row.windowMinutes, resetsAt: row.resetsAt },
@@ -65,7 +72,7 @@ function headlineBlock(row: GeminiQuotaRow, rows: GeminiQuotaRow[], updatedAt: s
   if (freshness !== "live") {
     const last = Math.round(100 - row.usedPercent);
     return `<section class="limit unreadable ${freshness}" title="This reading is no longer current">
-    <div class="limit-head"><span>${esc(name)}</span><strong>${freshness === "expired" ? "Cycle ended" : "Not current"}</strong></div>
+    <div class="limit-head"><span>${esc(name)}</span><strong>${freshness === "expired" ? "Cycle ended" : sign.signedInAs ? `T3 is running as ${esc(sign.signedInAs)} — sign in again` : sign.signedOut ? "Signed out — sign in again" : "Not current"}</strong></div>
     <div class="track stale" role="img" aria-label="${esc(name)} is not current"><i style="width:${Math.min(100, Math.max(0, last))}%"></i></div>
     <div class="limit-meta"><span>Last read ${last}% left</span>${summary ? `<span title="${esc(models)}">${esc(summary)}</span>` : ""}</div>
   </section>`;
@@ -139,6 +146,23 @@ function weekBlock(quota: GeminiQuota, nowMs: number): string {
     + `<span>This week</span><span>${esc(parts.join(" · "))}</span></div>`;
 }
 
+/**
+ * The Authentication required banner for a Gemini profile. It names the exact command that signs that profile in again,
+ * with the same copy button the setup panel uses, so the sign-in is one paste away.
+ */
+export function geminiAuthenticationHtml(item: CapacityAuthenticationRequirement): string {
+  const profile = isAntigravityProfile(item.profile) ? item.profile : undefined;
+  const who = profile ? antigravityProfileName(profile) : "Gemini";
+  const account = item.account ? ` · ${item.account}` : "";
+  const device = ` on ${item.device}`;
+  const state = item.signedInAs ? ` — T3 is running as ${item.signedInAs} — sign in again`
+    : item.account ? " — signed out — sign in again" : "";
+  const command = profile ? `spendwatch antigravity-login --profile ${profile}` : "spendwatch antigravity-login --profile primary|secondary";
+  return `<section class="auth-required" data-auth-provider="gemini" data-auth-profile="${esc(item.profile ?? "default")}">`
+    + `<div><strong>Authentication required</strong><span>${esc(who)}${esc(account)}${esc(device)}${esc(state)}</span></div>`
+    + `<span class="command"><code>${esc(command)}</code><button class="copy">COPY</button></span></section>`;
+}
+
 /** A placeholder-free card: no usable bucket means no rows to claim. */
 export function geminiLimits(account: GeminiCardAccount, nowMs: number): string {
   const quota = account.gemini;
@@ -147,14 +171,14 @@ export function geminiLimits(account: GeminiCardAccount, nowMs: number): string 
       + `<div class="limit-meta"><span>No usable bucket in the last read</span></div></section>`;
   }
   // A card with one allowance is its headline; listing that allowance again below adds nothing.
-  if (quota.rows.length === 1) return headlineBlock(quota.headline, quota.rows, account.updatedAt, nowMs) + weekBlock(quota, nowMs);
+  if (quota.rows.length === 1) return headlineBlock(quota.headline, quota.rows, account.updatedAt, nowMs, account) + weekBlock(quota, nowMs);
   // Antigravity's two pools are two allowances of equal standing, so each gets a bar like a Codex or Claude window.
   if (quota.rows.every((row) => row.family === "antigravity-gemini" || row.family === "antigravity-partner")) {
-    return quota.rows.map((row) => headlineBlock(row, quota.rows, account.updatedAt, nowMs)).join("") + weekBlock(quota, nowMs);
+    return quota.rows.map((row) => headlineBlock(row, quota.rows, account.updatedAt, nowMs, account)).join("") + weekBlock(quota, nowMs);
   }
   const groups = GROUP_ORDER
     .map((family) => groupBlock(
       quota.rows.filter((row) => row.family === family), family, account.updatedAt, nowMs))
     .join("");
-  return headlineBlock(quota.headline, quota.rows, account.updatedAt, nowMs) + groups;
+  return headlineBlock(quota.headline, quota.rows, account.updatedAt, nowMs, account) + groups;
 }

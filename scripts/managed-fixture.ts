@@ -20,7 +20,7 @@ const READY_POLL_MS = 500;
 const DOCKER_MS = 120_000;
 const PULL_MS = 600_000;
 const TESTS_MS = 900_000;
-const TESTS = ["test/managed-libpq.test.ts", "test/managed-push-contention.test.ts"];
+const TESTS = ["test/managed-libpq.test.ts", "test/managed-push-contention.test.ts", "test/managed-antigravity-signin.test.ts"];
 /** Machine state a managed session must never inherit into a fixture run. */
 const STRIPPED_ENV = [
   "SPENDWATCH_MANAGED_DATABASE_CONFIG", "SPENDWATCH_ARCHIVE_COMMIT_URL", "SPENDWATCH_ARCHIVE_COMMIT_TOKEN",

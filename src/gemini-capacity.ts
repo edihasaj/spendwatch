@@ -12,8 +12,10 @@
 // own lock — and no token, response body, or file path is ever returned or
 // logged.
 import { paceFor, type CapacityPaceWindow, type CapacityWindow } from "./capacity-current";
-import { coordinatedCapacity, retryAfterMs } from "./capacity-poll";
+import { coordinatedCapacity, pollingCoordinator, retryAfterMs } from "./capacity-poll";
+import { profileSignInStates, publishSignInStates, type SignInStateReport } from "./antigravity-signin-state";
 import {
+  antigravityAccountEmail,
   geminiCredentialHomes,
   geminiNeedsRefresh,
   scanGeminiHomes,
@@ -23,6 +25,9 @@ import { antigravityPlanLabel, geminiQuotaFromBuckets, type GeminiQuotaRow } fro
 import { installedGeminiOAuthClient, type GeminiOAuthClient } from "./gemini-oauth-client";
 import { GeminiReadError } from "./gemini-read-error";
 import { readAntigravityQuota, type AntigravityReadOptions } from "./antigravity-capacity";
+import { defaultPinsPath, profileSwapMessage, readProfilePins, reviewProfileSignIns, type ProfileSwap } from "./antigravity-profile-pins";
+import { sourceDeviceLabel } from "./source-device";
+import { t3AntigravityProfileOf } from "./antigravity-profiles";
 import type { GeminiQuota, GeminiWeek } from "./gemini-quota";
 
 /** Mirror of the CLI's own endpoint constants (chunk-37D3S3FZ.js:333387-333388). */
@@ -79,7 +84,8 @@ export interface GeminiCapacityResult {
 export interface GeminiReadFailure {
   email?: string;
   status?: number;
-  reason: "unauthenticated" | "rate-limited" | "unavailable";
+  /** `account-changed`: a T3 profile is signed in as an account other than the one it is pinned to. */
+  reason: "unauthenticated" | "rate-limited" | "unavailable" | "account-changed";
   message: string;
 }
 
@@ -135,6 +141,14 @@ export interface GeminiReadOptions extends AntigravityReadOptions {
   fetch?: typeof fetch;
   /** Test-only OAuth client; production reads the installed CLI's own. */
   oauthClient?: GeminiOAuthClient;
+  /** Test-only Cloudflare Access file for the coordinator; production reads the machine's own. */
+  accessConfigPath?: string;
+  /** Test-only pin file; production uses `defaultPinsPath()`. */
+  pinsPath?: string;
+  /** The device the sign-in states are reported under; production reads `sourceDeviceLabel()`. No device, no report. */
+  device?: string;
+  /** Told about every T3 profile whose sign-in is not its pinned account. Its home is not scanned. */
+  onProfileSwap?: (swap: ProfileSwap) => void;
 }
 
 function stringField(source: Record<string, unknown> | undefined, key: string): string | undefined {
@@ -375,8 +389,19 @@ export async function currentGeminiCapacity(
   onFailure?: (failure: GeminiReadFailure) => void,
   options: GeminiReadOptions = {},
 ): Promise<GeminiCapacityResult[]> {
+  // A swapped T3 profile is held back before the scan, so its account never merges into the one it was given.
   const homes = options.homes ?? geminiCredentialHomes();
-  const { accounts, refusals } = scanGeminiHomes(homes);
+  const pinsPath = options.pinsPath ?? defaultPinsPath();
+  const review = reviewProfileSignIns(homes, pinsPath);
+  for (const problem of review.problems) onFailure?.({ reason: "unavailable", message: problem });
+  for (const swap of review.swaps) {
+    options.onProfileSwap?.(swap);
+    onFailure?.({ email: swap.expected, reason: "account-changed", message: profileSwapMessage(swap) });
+  }
+  // The sign-in states reach the coordinator alongside the reads, so a slow provider never delays them and the dashboard
+  // learns of a swap or a sign-out on the same cadence as the quota.
+  const publishing = publishProfileSignIns(review.swaps, homes, pinsPath, now, options);
+  const { accounts, refusals } = scanGeminiHomes(review.homes);
   for (const refusal of refusals) {
     // Refusals are reported by class, never by path: the home a credential was
     // refused in is itself information a stranger cannot be handed.
@@ -390,6 +415,8 @@ export async function currentGeminiCapacity(
   const settled = await Promise.allSettled(accounts.map(async (account) =>
     coordinatedCapacity("gemini", account.email, () => accountCapacity(account, now, options), {
       ...(options.coordinator !== undefined ? { coordinator: options.coordinator } : {}),
+      ...(options.accessConfigPath !== undefined ? { accessConfigPath: options.accessConfigPath } : {}),
+      ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
     })));
   const byAccount = new Map<string, GeminiCapacityResult>();
   for (const [index, item] of settled.entries()) {
@@ -421,5 +448,39 @@ export async function currentGeminiCapacity(
     // A read that answered with nothing usable is a reporting gap worth naming.
     onFailure?.({ email: accounts[index]?.email, reason: "unavailable", message: "Gemini quota reported no usable buckets" });
   }
+  await publishing;
   return [...byAccount.values()].sort((a, b) => a.account.localeCompare(b.account));
+}
+
+/**
+ * Reports each pinned profile's sign-in state to the coordinator. It never rejects: the coordinator is optional for a
+ * sign-in notice, and a failure here must not fail the quota read beside it.
+ */
+async function publishProfileSignIns(
+  swaps: ProfileSwap[],
+  homes: string[],
+  pinsPath: string,
+  now: number,
+  options: GeminiReadOptions,
+): Promise<void> {
+  try {
+    const coordinator = options.coordinator ?? pollingCoordinator();
+    const device = options.device ?? sourceDeviceLabel();
+    if (!coordinator || !device) return;
+    const reports: SignInStateReport[] = profileSignInStates({
+      device,
+      pins: readProfilePins(pinsPath).pins,
+      swaps,
+      observed: (profile) => {
+        const home = homes.find((item) => t3AntigravityProfileOf(item) === profile);
+        return home ? antigravityAccountEmail(home) : undefined;
+      },
+      checkedAt: new Date(now).toISOString(),
+    });
+    if (reports.length) {
+      await publishSignInStates(reports, { coordinator, fetch: options.fetch, accessConfigPath: options.accessConfigPath });
+    }
+  } catch {
+    // The coordinator's sign-in notice is best effort; the local notice path and the quota read are unaffected.
+  }
 }

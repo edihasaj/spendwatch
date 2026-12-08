@@ -27,6 +27,8 @@ process.env.SPENDWATCH_CODEX_DECODED_CACHE = tempDir("spendwatch-codex-decoded-"
 // Antigravity stores are found under the home directory, which bun resolves once at start: a Mac with
 // `agy` sessions or T3 Antigravity providers must not fold its real conversations into a test.
 process.env.SPENDWATCH_ANTIGRAVITY_HOME = join(tempDir("spendwatch-no-antigravity-"), "home");
+// The Antigravity account pins are per-user state; each test run gets its own file, never the real one.
+process.env.SPENDWATCH_ANTIGRAVITY_PINS = join(tempDir("spendwatch-no-pins-"), "antigravity-profiles.json");
 
 // In a preload, afterAll runs once after the last test file: every directory the tests made goes then.
 afterAll(removeTempDirs);

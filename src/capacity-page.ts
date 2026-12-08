@@ -3,6 +3,8 @@ import { loadCapacityDashboard, type CapacityDashboard } from "./capacity-dashbo
 import { normalizeCodexLimits, renderLimitsHtml, type CodexLimitAccount } from "./limits";
 import { Database } from "./database";
 import { pollKey, sanitizePollSnapshot } from "./capacity-poll";
+import { mergeAuthentication } from "./antigravity-signin-state";
+import { freshSignInStates } from "./antigravity-signin-store";
 
 interface PollSnapshotRow { snapshot: string | null }
 
@@ -84,12 +86,15 @@ export function createCapacityPageRenderer(capacityPath: string, databasePath: s
       // row is already authenticated and durable, so it can bridge import delay
       // without fabricating an account or changing the cached base dashboard.
       const accounts = structuredClone(cached.dashboard.accounts);
-      overlayFreshPollSnapshots(accounts, pageReader(), nowMs);
+      const db = pageReader();
+      overlayFreshPollSnapshots(accounts, db, nowMs);
+      // A fresh sign-in state from the coordinator is newer than the collector's notice for the same profile, so it wins.
+      const authentication = mergeAuthentication(cached.dashboard.authentication, freshSignInStates(db, nowMs));
       return renderLimitsHtml(accounts, {
         generatedAt: cached.generatedAt,
         nowMs,
         sources: cached.dashboard.sources,
-        authentication: cached.dashboard.authentication,
+        authentication,
       });
     } catch (error) {
       // A failed read is reported, never replayed. Only the next request may

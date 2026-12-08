@@ -10,7 +10,7 @@ import { CAPACITY_CARD_CSS } from "./capacity-card-styles";
 import { compactDuration } from "./duration";
 import { normalizeLocalQwenCapacity } from "./local-capacity";
 import type { CapacityCloudCredits, CapacityExtraUsage, CapacityLastKnownCredits } from "./capacity-current";
-import { geminiLimits } from "./gemini-capacity-card";
+import { geminiAuthenticationHtml, geminiLimits } from "./gemini-capacity-card";
 import { antigravityPlanLabel, geminiQuotaFromRows, geminiRowName, sanitizeGeminiWeek, type GeminiQuota } from "./gemini-quota";
 import type {
   OpenRouterCapacity,
@@ -78,6 +78,10 @@ export interface CodexLimitAccount {
   email: string;
   /** Claude and Codex: the `~/.claude-<name>` or `~/.codex-<name>` profile holding this login. Names and orders the account. */
   profile?: string;
+  /** Gemini: the account this profile's sign-in is actually for, when a swap is known. Set during rendering only. */
+  signedInAs?: string;
+  /** Gemini: the profile pinned to this account is signed out, so there is no account to show. Set during rendering only. */
+  signedOut?: boolean;
   /** Position within its provider; set during normalization. */
   order?: number;
   plan: string;
@@ -982,10 +986,30 @@ export function renderLimitsText(accounts: CodexLimitAccount[], nowMs = Date.now
   }).join("\n") + "\n";
 }
 
+/**
+ * A Gemini card whose pinned profile is signed in as another account, or signed out, says so; the account itself is left
+ * as read. A Gemini requirement with an account and no observed account is a sign-out.
+ */
+function withSwappedSignIns(accounts: CodexLimitAccount[], authentication: CapacityAuthenticationRequirement[] = []): CodexLimitAccount[] {
+  // One account can be pinned on two Macs. A swap on either one is what the card must show, so it wins over a signed-out state.
+  const pinned = new Map<string, string | undefined>();
+  for (const item of authentication) {
+    if (item.provider !== "gemini" || !item.account) continue;
+    const key = item.account.toLowerCase();
+    if (item.signedInAs || !pinned.has(key)) pinned.set(key, item.signedInAs);
+  }
+  return accounts.map((account) => {
+    if (account.provider !== "gemini" || !pinned.has(account.email.toLowerCase())) return account;
+    const signedInAs = pinned.get(account.email.toLowerCase());
+    return signedInAs ? { ...account, signedInAs } : { ...account, signedOut: true };
+  });
+}
+
 export function renderLimitsHtml(
-  accounts: CodexLimitAccount[],
+  inputAccounts: CodexLimitAccount[],
   opts: { generatedAt: number; nowMs?: number; spendHref?: string; historyHref?: string; sources?: CapacitySourceHealth[]; authentication?: CapacityAuthenticationRequirement[] } = { generatedAt: Date.now() },
 ): string {
+  const accounts = withSwappedSignIns(inputAccounts, opts.authentication);
   const nowMs = opts.nowMs ?? opts.generatedAt;
   const generated = new Date(opts.generatedAt).toISOString();
   const plans = buildUtilizationPlans(accounts, nowMs);
@@ -996,9 +1020,10 @@ export function renderLimitsHtml(
   const spendHref = opts.spendHref ?? "spend.html";
   const historyHref = opts.historyHref ?? "history.html";
   const authenticationHtml = (opts.authentication ?? []).map((item) => {
+    if (item.provider === "gemini") return geminiAuthenticationHtml(item);
     const provider = providerLabel(item.provider);
     const label = item.account ? `${provider} · ${item.account}` : provider;
-    const signIn = item.provider === "codex" ? "ChatGPT" : item.provider === "gemini" ? "Google" : "Claude";
+    const signIn = item.provider === "codex" ? "ChatGPT" : "Claude";
     return `<section class="auth-required" data-auth-provider="${item.provider}" data-auth-profile="${esc(item.profile ?? "default")}"><div><strong>Authentication required</strong><span>${esc(label)} on ${esc(item.device)}</span></div><a href="#setup">Sign in with ${esc(signIn)}</a></section>`;
   }).join("");
 

@@ -509,7 +509,7 @@ export class ReconnectingPollStore {
   }
 }
 
-function isCapacityValidationError(error: unknown): boolean {
+export function isCapacityValidationError(error: unknown): boolean {
   return error instanceof SyntaxError ||
     (error instanceof Error && error.constructor === Error &&
       /^(?:invalid|missing) (?:capacity|lease)\b/u.test(error.message));

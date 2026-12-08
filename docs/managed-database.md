@@ -53,6 +53,19 @@ any DDL statement, failed or not. `test/managed-gateway-archive.test.ts` holds
 the month take-over, a refused take-over, an archive from before the columns
 and the concurrent migration to identical results on both engines.
 
+The coordinator's Antigravity sign-in state adds one table, `antigravity_signin`,
+with the primary key (`provider`, `device`, `profile`). Its columns are
+`account`, `signed_in_as`, `state`, `checked_at` and `checked_ms`. The first
+`POST /api/capacity/poll/signin` that a writer accepts creates it with
+`CREATE TABLE IF NOT EXISTS`, the same way `capacity_poll` is created. No
+`ALTER` is needed, and no existing row is touched, because the table has never
+been deployed without the device column. Before the first state arrives, reads
+find no table and report no states. A database that cannot create it reports the
+failure, and the sign-in state is then not stored. The quota read itself is not
+affected. Both engines are covered by `test/managed-antigravity-signin.test.ts`,
+which runs under `scripts/managed-fixture.ts` on a machine with Docker and is
+skipped elsewhere.
+
 The long-running server holds its alert push store and its quota poll store
 through `ReconnectingPushStore` and `ReconnectingPollStore`. The managed layer
 closes a connection after a transport error and never reopens it, so each

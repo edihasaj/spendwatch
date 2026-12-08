@@ -39,6 +39,12 @@ home share the gateway's own, beside its state directory. The account is the
 names no active account is the fixed `Unknown Google account`, never a guess
 at whoever signed in last.
 
+Two T3 Antigravity profiles, Primary and Secondary, can share one macOS
+keychain item, so a profile can be signed in as the other's account. Spendwatch
+pins each profile to its account and holds a swapped profile back instead of
+merging it. See `docs/quota-accuracy.md` ("Shared keychain and account pins")
+and the `spendwatch antigravity-login` command that signs a profile in again.
+
 ## Session records
 
 The CLI's `ChatRecordingService` (checked against 0.70.0) writes one JSON
