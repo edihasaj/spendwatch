@@ -286,8 +286,12 @@ def deploy(cf: Cloudflare, docker: Docker, work: Path, base: str, manifest: dict
     if control("suspend").get("status") not in (200, 204):
         fail("protected suspend failed")
     time.sleep(160)
-    if control("resume").get("status") not in (200, 204):
-        fail("protected resume failed")
+    # The runtime answers 503 while its container is still starting, so a refused resume is retried. The revision check
+    # below is the real proof either way: twice on 8 December the resume failed and the runtime came up on its own.
+    for _ in range(12):
+        if control("resume").get("status") in (200, 204):
+            break
+        time.sleep(15)
     for _ in range(40):  # A 204 from resume is not proof; wait for the new revision to be reported.
         status = control("status").get("runtime", {})
         if status.get("ready") and status.get("revision") == new_revision:

@@ -53,7 +53,11 @@ evidence file) and add the release paragraph to the manager runbook.
 
 Requirements: Docker Desktop, `gate-slot`, the manager repo (`MANAGER_DIR`), the
 private Wrangler config and operator tokens it already uses, and a Cloudflare
-token from `wrangler auth token`.
+token from `wrangler auth token`. Run the script with Homebrew's `python3`
+(`/opt/homebrew/bin/python3 scripts/release-production.py …`): Xcode's Python
+3.9 cannot import `datetime.UTC` in the manager's `spendwatch_control.py`. The
+deploy step runs `wrangler` from `configs/spendwatch-cloudflare/node_modules`
+in the manager repo, so run `npm ci` there once on a new Mac.
 
 Status: the proof path and the overlay detection ran against production on
 5 December 2026. The deploy path performs the same steps that released
