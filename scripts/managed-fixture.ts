@@ -22,7 +22,7 @@ const PULL_MS = 600_000;
 const TESTS_MS = 900_000;
 const TESTS = [
   "test/managed-libpq.test.ts", "test/managed-push-contention.test.ts", "test/managed-antigravity-signin.test.ts",
-  "test/managed-capacity-poll-contention.test.ts",
+  "test/managed-capacity-poll-contention.test.ts", "test/managed-report-import-contention.test.ts",
 ];
 /** Machine state a managed session must never inherit into a fixture run. */
 const STRIPPED_ENV = [
