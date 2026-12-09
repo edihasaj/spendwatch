@@ -238,11 +238,19 @@ which files match the current serving code. The baseline native suite passed
 before backend changes; managed tests compare real business outputs against
 native SQLite using separate loopback PostgreSQL databases.
 
-Normalized report snapshots may receive a managed-only SHA-256 idempotency
-key. Their receipt and all normalized rows commit in one transaction; retrying
-the same input returns the original snapshot. The ordinary local CLI still
-appends snapshots. Managed leaf inserts are sent in bounded batches, with
-actual affected-row checks before the receipt commits.
+Managed normalized report snapshots use a SHA-256 idempotency key. An explicit
+key or `SPENDWATCH_SNAPSHOT_ID` takes precedence; otherwise the writer derives
+one from the reports and run metadata. The writer reserves a `runs` row with
+`complete=0`, then commits each bounded leaf-table insert batch with its chunk
+marker. The shared writer lock is released after every batch, so capacity polls
+wait for at most one batch. A re-push with the same key resumes missing batches
+without inserting duplicate rows, and the final receipt and `complete=1` update
+are committed together. Snapshot readers must filter `runs.complete=1` so an
+interrupted import is not treated as a finished run. The ordinary local SQLite
+writer retains its single-transaction append behavior. `test/managed-report-import-contention.test.ts`
+runs a large normalized report import beside real capacity polls and interrupts
+one import between batches before checking that a re-push completes it without
+duplicates.
 
 The source installation selected for legacy reports is ordered by its stable
 original archive label, rather than SQLite's private rowid. All valid source
