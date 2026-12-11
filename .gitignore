@@ -31,3 +31,7 @@ e2e-*.png
 .probeport-*.png
 .pace-live.png
 .recall/
+
+# Python bytecode
+__pycache__/
+*.pyc
