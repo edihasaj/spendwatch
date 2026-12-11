@@ -2,8 +2,9 @@
 """Release Spendwatch production as an overlay on the running image, or prove it is live.
 
 The running image is the authority: its `/app/src` is compared with this commit.
+An explicitly opted-in Manager capacity merge filter is compared as well.
 No difference means the release is already live and only the proof runs.
-Otherwise the differing `src/` files (at most --max-files) are overlaid on the
+Otherwise the differing files (at most --max-files) are overlaid on the
 running runtime image, the validator is repackaged, both are pushed, the Worker
 is deployed, and the runtime is suspended, resumed and read back. Prints one
 JSON receipt and exits non-zero without proof. See docs/RELEASING.md.
@@ -34,6 +35,8 @@ WRANGLER_CONFIG = Path(os.environ.get("SPENDWATCH_WRANGLER_CONFIG",
                        HOME / ".local/state/spendwatch-completeness-repair-20261020/release/production-wrangler.private.json"))
 DOCKER = "/Applications/Docker.app/Contents/Resources"
 MANIFEST = ".spendwatch-source-manifest.json"
+MERGE_FILTER = "merge-capacity.jq"
+MERGE_FILTER_SOURCE = "scripts/spendwatch/merge-capacity.jq"
 OVERLAY = """ARG BASE
 FROM ${BASE}
 COPY --chmod=0644 overlay/ /app/
@@ -185,7 +188,9 @@ def serving_revision() -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--token-file", type=Path, required=True)
-    parser.add_argument("--max-files", type=int, default=5, help="refuse to overlay more differing src files than this")
+    parser.add_argument("--max-files", type=int, default=5, help="refuse to overlay more differing files than this")
+    parser.add_argument("--include-merge-filter", action="store_true",
+                        help="also overlay the committed Manager capacity merge filter if it differs")
     parser.add_argument("--dry-run", action="store_true", help="report the overlay set and stop before building")
     options = parser.parse_args()
     sha = run(["git", "rev-parse", "HEAD"], cwd=REPO).stdout.strip()
@@ -217,17 +222,44 @@ def main() -> None:
             fail("running image manifest does not match the release.ts pin")
         live_src, head_src = tree(live / "src"), tree(head / "src")
         changed = sorted(k for k in live_src.keys() | head_src.keys() if live_src.get(k) != head_src.get(k))
-        receipt = {"source": sha, "base_image": base, "changed_files": changed, "deployed_by_this_run": False}
-        if len(changed) > options.max_files or any(k not in head_src for k in changed):
-            fail(f"refusing to overlay {len(changed)} files (max {options.max_files}) or a deletion: {changed[:10]}")
-        if changed and not options.dry_run:
-            receipt.update(deploy(cf, docker, work, base, manifest, changed, head))
-        elif changed:
+        merge_filter = None
+        manager_revision = None
+        if options.include_merge_filter:
+            if run(["git", "status", "--porcelain", "--", MERGE_FILTER_SOURCE], cwd=MANAGER).stdout.strip():
+                fail("Manager capacity merge filter has uncommitted changes")
+            if run(["git", "fetch", "-q", "origin", "main"], cwd=MANAGER).returncode:
+                fail("could not fetch Manager origin/main")
+            manager_head = run(["git", "rev-parse", "origin/main"], cwd=MANAGER)
+            if manager_head.returncode:
+                fail("could not resolve Manager origin/main")
+            manager_revision = manager_head.stdout.strip()
+            committed = subprocess.run(["git", "show", f"{manager_revision}:{MERGE_FILTER_SOURCE}"],
+                                       cwd=MANAGER, capture_output=True)
+            if committed.returncode:
+                fail("could not read capacity merge filter from Manager origin/main")
+            observed = docker.run("run", "--rm", "--platform", "linux/amd64", "--network=none",
+                                  "--entrypoint", "/usr/bin/sha256sum", base, "/opt/spendwatch/merge-capacity.jq")
+            if observed.returncode or observed.stdout.split()[0:1] != [manifest.get(MERGE_FILTER)]:
+                fail("running image capacity merge filter does not match its manifest")
+            candidate = committed.stdout
+            if hashlib.sha256(candidate).hexdigest() != manifest[MERGE_FILTER]:
+                merge_filter = candidate
+        runtime_files = [MERGE_FILTER] if merge_filter is not None else []
+        has_changes = bool(changed or runtime_files)
+        receipt = {"source": sha, "base_image": base, "changed_files": changed,
+                   "runtime_files": runtime_files, "deployed_by_this_run": False}
+        if manager_revision is not None:
+            receipt["manager_source"] = manager_revision
+        if len(changed) + len(runtime_files) > options.max_files or any(k not in head_src for k in changed):
+            fail(f"refusing to overlay {len(changed) + len(runtime_files)} files (max {options.max_files}) or a deletion: {(changed + runtime_files)[:10]}")
+        if has_changes and not options.dry_run:
+            receipt.update(deploy(cf, docker, work, base, manifest, changed, head, merge_filter))
+        elif has_changes:
             print(json.dumps({"ok": True, "dry_run": True, **receipt}))
             return
         status = control("status").get("runtime", {})
         verify = control("verify")
-        pin = revision(manifest) if not changed else receipt["revision"]
+        pin = revision(manifest) if not has_changes else receipt["revision"]
         app = cf.application("spendwatch-eu-spendwatchruntime")
         rollout = cf.rollout(app)
         ok = (status.get("ready") and status.get("revision") == pin and "error" not in verify
@@ -242,16 +274,26 @@ def main() -> None:
 
 
 def deploy(cf: Cloudflare, docker: Docker, work: Path, base: str, manifest: dict[str, str],
-           changed: list[str], head: Path) -> dict:
+           changed: list[str], head: Path, merge_filter: bytes | None = None) -> dict:
     revision_before_overlay = revision(manifest)
     overlay = work / "ctx/overlay"
+    overlay.mkdir(parents=True)
     for name in changed:
         target = overlay / "src" / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(head / "src" / name, target)
         manifest["source/app/src/" + name] = hashlib.sha256(target.read_bytes()).hexdigest()
+    # A runtime-filter-only release leaves the existing compiled CLI untouched.
+    dockerfile = OVERLAY if changed else (
+        "ARG BASE\nFROM ${BASE}\n"
+        "COPY --chmod=0644 source-manifest.json /app/.spendwatch-source-manifest.json\n"
+    )
+    if merge_filter is not None:
+        (work / "ctx" / MERGE_FILTER).write_bytes(merge_filter)
+        manifest[MERGE_FILTER] = hashlib.sha256(merge_filter).hexdigest()
+        dockerfile += "COPY --chmod=0644 merge-capacity.jq /opt/spendwatch/merge-capacity.jq\n"
     (work / "ctx/source-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    (work / "ctx/Dockerfile").write_text(OVERLAY)
+    (work / "ctx/Dockerfile").write_text(dockerfile)
     new_revision = revision(manifest)
     tag = f"{REGISTRY}:runtime-{new_revision[:12]}"
     validator_tag = f"{REGISTRY}:validator-{new_revision[:12]}"
@@ -265,6 +307,11 @@ def deploy(cf: Cloudflare, docker: Docker, work: Path, base: str, manifest: dict
         built = run(step, env=docker.env)
         if built.returncode:
             fail("image build failed: " + (built.stderr.strip().splitlines() or [""])[-1][:200])
+    if merge_filter is not None:
+        observed = docker.run("run", "--rm", "--platform", "linux/amd64", "--network=none",
+                              "--entrypoint", "/usr/bin/sha256sum", tag, "/opt/spendwatch/merge-capacity.jq")
+        if observed.returncode or observed.stdout.split()[0:1] != [manifest[MERGE_FILTER]]:
+            fail("built image capacity merge filter does not match the release manifest")
     runtime_digest, validator_digest = docker.push(tag), docker.push(validator_tag)
     if configured_runtime_image() != base or serving_revision() != revision_before_overlay or release_pin() != revision_before_overlay:
         fail("production changed while images were building; rerun the release from the new live revision")

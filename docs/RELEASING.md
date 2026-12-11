@@ -23,6 +23,11 @@ scripts/release-production.py --token-file "$tok"; echo "exit $?"
 trash "$tok"
 ```
 
+For a change to the Manager capacity merge filter merged into `origin/main`, add
+`--include-merge-filter` to both commands. It includes only that explicit runtime
+file, checks the running and built file against the manifests, and counts it
+toward the overlay's file limit. Leave the flag off for source-only releases.
+
 What it does:
 
 1. Reads the running revision from the protected health endpoint, pulls the
