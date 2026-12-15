@@ -49,10 +49,33 @@ export interface CloudRouteCapacity {
   balances: ApiCreditBalance[];
 }
 
+/**
+ * One reading of the shared farm router (`GET /v1/capacity`). The figures are
+ * farm-global, so merging machines takes the newest reading and never sums.
+ * Each figure is optional because the router omits, never zeros, what it has
+ * not measured.
+ */
+export interface LocalQwenFarm {
+  /** Total concurrent inference slots across the whole farm (both Sparks). */
+  slots?: number;
+  /** Requests decoding right now. */
+  running?: number;
+  /** Requests queued behind them. */
+  waiting?: number;
+  /** Decode speed per concurrent stream, tokens per second. */
+  streamTokensPerSecond?: number;
+  /** Slots the routed scheduler keeps free and never fills with workers. */
+  reserveSlots?: number;
+  /** When the router took this reading (the collector's clock if the router omitted it). */
+  observedAt: string;
+}
+
 export interface LocalQwenCapacity {
   /** Qwen has no subscription allowance or provider token fee. */
   unlimited: true;
   model: string;
+  /** The newest farm-router reading any machine collected. */
+  farm?: LocalQwenFarm;
   /**
    * Readiness is only asserted when every caller reported it. Missing means
    * unknown, not ready.
@@ -781,13 +804,53 @@ function formatTokens(total: number): string {
   return new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(total);
 }
 
-function localQwenLimits(account: CodexLimitAccount): string {
+// The Local Qwen collector runs every 5 minutes, so a reading may be just over
+// 5 minutes old right before the next one. After two missed runs (12 minutes)
+// the line is marked not current instead of looking live.
+const FARM_STALE_MS = 12 * 60_000;
+
+function farmFresh(farm: LocalQwenFarm, nowMs: number): boolean {
+  const at = Date.parse(farm.observedAt);
+  return Number.isFinite(at) && at <= nowMs && nowMs - at <= FARM_STALE_MS;
+}
+
+/** The compact farm figures: "3/8 busy · 1 waiting · 33 tok/s per stream". */
+function farmSummary(farm: LocalQwenFarm): string {
+  const parts: string[] = [];
+  const active = [farm.running, farm.waiting].filter((value): value is number => value !== undefined);
+  if (active.length) {
+    const busy = active.reduce((sum, value) => sum + value, 0);
+    parts.push(farm.slots !== undefined ? `${busy}/${farm.slots} busy` : `${busy} busy`);
+  } else if (farm.slots !== undefined) {
+    parts.push(`${farm.slots} slots`);
+  }
+  if (farm.waiting !== undefined) parts.push(`${farm.waiting} waiting`);
+  if (farm.streamTokensPerSecond !== undefined) parts.push(`${Math.round(farm.streamTokensPerSecond)} tok/s per stream`);
+  if (farm.reserveSlots !== undefined) {
+    parts.push(farm.slots !== undefined && farm.slots >= farm.reserveSlots
+      ? `up to ${farm.slots - farm.reserveSlots} for workers`
+      : `router keeps ${farm.reserveSlots} free`);
+  }
+  return parts.join(" · ");
+}
+
+function farmBlockHtml(farm: LocalQwenFarm | undefined, nowMs: number): string {
+  if (!farm) return "";
+  const summary = farmSummary(farm);
+  if (!summary) return "";
+  const fresh = farmFresh(farm, nowMs);
+  return `<section class="limit local-usage ${fresh ? "good" : "unreadable stale"}"${fresh ? "" : ' title="Farm reading is not current"'}>
+    <div class="limit-head"><span>Farm</span><strong>${esc(summary)}${fresh ? "" : " · not current"}</strong></div>
+  </section>`;
+}
+
+function localQwenLimits(account: CodexLimitAccount, nowMs: number): string {
   const tokens = (label: string, count: number) => `<section class="limit local-usage good">
     <div class="limit-head"><span>${esc(label)}</span><strong>${esc(formatTokens(count))} tokens</strong></div>
   </section>`;
   return `<section class="limit local-unlimited good">
     <div class="limit-head"><span>Capacity</span><strong>Unlimited</strong></div>
-  </section>${account.spend
+  </section>${farmBlockHtml(account.local?.farm, nowMs)}${account.spend
     ? `${tokens(`Measured · ${Math.round(account.spend.recentHours)}h`, account.spend.recentTokens)}
   ${tokens(`Measured · ${Math.round(account.spend.monthDays)}d`, account.spend.monthTokens)}`
     : `<section class="limit local-usage unreadable"><div class="limit-head"><span>Measured usage</span><strong>Unavailable</strong></div></section>`}`;
@@ -854,7 +917,7 @@ function providerLimits(account: CodexLimitAccount, nowMs: number): string {
     return routeBalanceBlock(account.route);
   }
   if (account.provider === "qwen" && account.local) {
-    return localQwenLimits(account);
+    return localQwenLimits(account, nowMs);
   }
   return [
     account.session
@@ -962,7 +1025,12 @@ export function renderLimitsText(accounts: CodexLimitAccount[], nowMs = Date.now
       const usage = account.spend
         ? `Measured ${Math.round(account.spend.recentHours)}h ${formatTokens(account.spend.recentTokens)} tokens\tMeasured ${Math.round(account.spend.monthDays)}d ${formatTokens(account.spend.monthTokens)} tokens`
         : "Measured usage unavailable";
-      return `Qwen · ${account.email}\tUnlimited\t${usage}`;
+      const farm = account.local.farm;
+      const farmSummaryText = farm ? farmSummary(farm) : "";
+      const farmText = farmSummaryText
+        ? `\tFarm ${farmSummaryText}${farmFresh(farm!, nowMs) ? "" : " (not current)"}`
+        : "";
+      return `Qwen · ${account.email}\tUnlimited\t${usage}${farmText}`;
     }
     if (account.route) {
       const balance = account.route.balances.map(formatBalance).join(" + ");

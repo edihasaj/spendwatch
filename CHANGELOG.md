@@ -1,6 +1,17 @@
 # Changelog
 
 ## Unreleased
+- Show how many concurrent Qwen sessions the DGX farm can run right now on the
+  Local Qwen card. `capacity-current --provider local` reads the farm router's
+  `GET /v1/capacity` once per run (5-second cap, bearer token from
+  `~/.local/state/dgx-qwen/token`, never logged) and the card gains one compact
+  line: `Farm: 3/8 busy · 1 waiting · 33 tok/s per stream`, optionally suffixed
+  with the routed scheduler's worker limit from `sources.qwen.reserve_slots`.
+  The figures are farm-global, so merging machines keeps the newest reading and
+  never sums; a reading older than 12 minutes (two missed 5-minute collector runs)
+  renders `not current`. Any farm
+  failure — no token file, network error, non-200, bad JSON, missing `routed` —
+  only omits the line and never fails the card. See `docs/quota-accuracy.md`.
 - Credit each Antigravity (`agy`) call to the account its own process was signed in as at the call's time. Before, every
   call in a conversation store was attributed to the account the sign-in file names today, so a T3 profile swapped
   between accounts moved its history (a 3-day Gemini report showed 457 calls under `edi@joinfella.com` that ran as

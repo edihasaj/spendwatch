@@ -1,4 +1,4 @@
-import type { AgentSpendSummary, CodexLimitAccount, LocalQwenCapacity } from "./limits";
+import type { AgentSpendSummary, CodexLimitAccount, LocalQwenCapacity, LocalQwenFarm } from "./limits";
 
 interface RawQwenCapacity {
   provider?: unknown;
@@ -13,6 +13,7 @@ interface RawQwenCapacity {
     model?: unknown;
     ready?: unknown;
     detail?: unknown;
+    farm?: unknown;
   };
   spend?: {
     recentUsd?: unknown;
@@ -34,6 +35,7 @@ interface LocalQwenSample {
   ready?: boolean;
   detail?: string;
   spend?: AgentSpendSummary;
+  farm?: LocalQwenFarm;
 }
 
 const DEFAULT_QWEN_MODEL = "qwen3.8-flash-next";
@@ -83,6 +85,35 @@ function normalizeSpend(value: RawQwenCapacity["spend"]): AgentSpendSummary | un
   };
 }
 
+/**
+ * Validate one machine's farm reading. The figures are farm-global, so a
+ * reading that names nothing is dropped whole rather than shown empty, and an
+ * unparseable observation time gives the merge nothing to order by.
+ */
+function normalizeFarm(value: unknown): LocalQwenFarm | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const input = value as Record<string, unknown>;
+  const slots = finiteNonNegative(input.slots);
+  const running = finiteNonNegative(input.running);
+  const waiting = finiteNonNegative(input.waiting);
+  const streamTokensPerSecond = finiteNonNegative(input.streamTokensPerSecond);
+  const reserveSlots = finiteNonNegative(input.reserveSlots);
+  const observedAt = typeof input.observedAt === "string" && Number.isFinite(Date.parse(input.observedAt))
+    ? input.observedAt
+    : undefined;
+  if (observedAt === undefined) return undefined;
+  if (slots === undefined && running === undefined && waiting === undefined
+    && streamTokensPerSecond === undefined && reserveSlots === undefined) return undefined;
+  return {
+    ...(slots !== undefined ? { slots } : {}),
+    ...(running !== undefined ? { running } : {}),
+    ...(waiting !== undefined ? { waiting } : {}),
+    ...(streamTokensPerSecond !== undefined ? { streamTokensPerSecond } : {}),
+    ...(reserveSlots !== undefined ? { reserveSlots } : {}),
+    observedAt,
+  };
+}
+
 function normalizeSample(value: unknown): LocalQwenSample[] {
   if (!value || typeof value !== "object") return [];
   const input = value as RawQwenCapacity;
@@ -102,6 +133,7 @@ function normalizeSample(value: unknown): LocalQwenSample[] {
     ? input.local.detail.trim()
     : undefined;
   const spend = normalizeSpend(input.spend);
+  const farm = normalizeFarm(input.local.farm);
   return devicesFor(input).map((device) => ({
     device,
     updatedAt,
@@ -110,6 +142,7 @@ function normalizeSample(value: unknown): LocalQwenSample[] {
     ready: typeof input.local.ready === "boolean" ? input.local.ready : undefined,
     detail,
     spend,
+    farm,
   }));
 }
 
@@ -129,11 +162,19 @@ export function normalizeLocalQwenCapacity(input: unknown[]): CodexLimitAccount 
   if (!samples.length) return undefined;
 
   const newest = [...samples].sort((a, b) => b.updatedAtMs - a.updatedAtMs || a.device.localeCompare(b.device))[0]!;
+  // The farm figures describe the shared router, not one machine, so the
+  // merge keeps the single newest reading across all samples and never sums.
+  let farm: LocalQwenFarm | undefined;
+  for (const sample of samples) {
+    if (!sample.farm) continue;
+    if (!farm || Date.parse(sample.farm.observedAt) > Date.parse(farm.observedAt)) farm = sample.farm;
+  }
   const knownReadiness = samples.map((sample) => sample.ready);
   const measured = samples.filter((sample): sample is LocalQwenSample & { spend: AgentSpendSummary } => Boolean(sample.spend));
   const local: LocalQwenCapacity = {
     unlimited: true,
     model: newest.model,
+    ...(farm ? { farm } : {}),
     // Do not turn a partial/unknown check into "available". A true value
     // means every current caller sample explicitly observed readiness.
     ready: knownReadiness.every((ready) => ready === true)

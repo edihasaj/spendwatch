@@ -448,6 +448,21 @@ no provider pacing and no coordinator lease:
 - **Local Qwen**: tokens this machine sent to the self-hosted model, whichever
   agent routed them. It carries no money. If the usage report cannot be read,
   the card omits the figures instead of showing zero.
+- **Farm line**: how busy the shared farm is right now, e.g. `Farm: 3/8 busy ·
+  1 waiting · 33 tok/s per stream`. The collector reads
+  `GET http://dgx.edihasaj.com:4000/v1/capacity` once per run with a
+  `Bearer` token from `~/.local/state/dgx-qwen/token`, waiting at most 5
+  seconds; the token is never logged, printed or stored. `running_requests`,
+  `waiting_requests` and the speed keys are omitted (never zero) when the
+  router has not measured them. `max_concurrent_requests` is the farm total
+  across both Sparks, so when several machines' snapshots merge the card keeps
+  the newest reading and never sums. The collector runs every 5 minutes, so a
+  reading older than 12 minutes (two missed runs) renders `not current`. Only
+  the router's `stream_tokens_per_second` is shown as a per-stream speed. The card may append the
+  routed scheduler's worker limit (`up to N for workers`), read best-effort
+  from `sources.qwen.reserve_slots` in `routed status --json`. Any farm
+  failure — no token file, network error, non-200, bad JSON, missing routed —
+  only omits the farm line; the rest of the card is unaffected.
 
 The card reads its own machine, so it is only as current as the last time a
 scheduler ran the command on that machine. A failure goes to stderr and stdout

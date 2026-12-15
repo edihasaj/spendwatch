@@ -6,6 +6,7 @@ import {
   collectLocalCapacity,
   LOCAL_PROVIDERS,
   localQwenTokens,
+  parseFarmCapacity,
   type LocalCapacityDeps,
 } from "../src/local-capacity-current";
 import { normalizeCodexLimits } from "../src/limits";
@@ -101,6 +102,88 @@ describe("local capacity collection", () => {
       }));
       expect(windows).toEqual([1, 30]);
     }
+  });
+
+  test("parses a full farm reading", () => {
+    expect(parseFarmCapacity({
+      object: "inference_capacity", version: 1, observed_at: 1797330123, complete: true,
+      models: [{ id: "qwen3.8-flash-next", max_concurrent_requests: 8 }],
+      running_requests: 5, waiting_requests: 1,
+      generation_tokens_per_second: 30, stream_tokens_per_second: 33.3, speed_window_seconds: 59,
+    }, "2026-10-19T10:00:00.000Z")).toEqual({
+      slots: 8, running: 5, waiting: 1, streamTokensPerSecond: 33.3,
+      observedAt: new Date(1797330123 * 1000).toISOString(),
+    });
+  });
+
+  test("parses a farm reading with the optional keys omitted, keeping them absent not zero", () => {
+    const reading = parseFarmCapacity({
+      models: [{ id: "qwen3.8-flash-next", max_concurrent_requests: 8 }],
+    }, "2026-10-19T10:00:00.000Z");
+    expect(reading).toEqual({ slots: 8, observedAt: "2026-10-19T10:00:00.000Z" });
+    // The total generation rate is never shown as a per-stream speed, so a
+    // body with only that figure names nothing and is not a reading.
+    expect(parseFarmCapacity({ generation_tokens_per_second: 27.5 }, "x")).toBeUndefined();
+    expect(parseFarmCapacity({ models: [{ id: "m" }], running_requests: -1 }, "x")).toBeUndefined();
+    expect(parseFarmCapacity(null, "x")).toBeUndefined();
+    expect(parseFarmCapacity("junk", "x")).toBeUndefined();
+  });
+
+  test("Local Qwen carries the farm reading and the routed reserve note", async () => {
+    let calls = 0;
+    const rows = await collectLocalCapacity(["qwen"], deps({
+      reports: (days) => [report([{ model: "qwen3.8-flash-next", inTok: days === 1 ? 7 : 70 }])],
+      farmCapacity: async () => {
+        calls += 1;
+        return {
+          observed_at: NOW / 1000,
+          models: [{ id: "qwen3.8-flash-next", max_concurrent_requests: 8 }],
+          running_requests: 2, waiting_requests: 1, stream_tokens_per_second: 33.3,
+        };
+      },
+      farmReserve: async () => 2,
+    })) as any[];
+    expect(calls).toBe(1); // one read per run, however the card is built
+    expect(rows[0].local.farm).toEqual({
+      slots: 8, running: 2, waiting: 1, streamTokensPerSecond: 33.3, reserveSlots: 2,
+      observedAt: new Date(NOW).toISOString(),
+    });
+  });
+
+  test("any farm read failure omits the farm and keeps everything else", async () => {
+    for (const farmCapacity of [
+      undefined, // no dependency at all
+      async () => { throw new Error("no token file"); },
+      async () => undefined, // network error or non-200
+      async () => { throw new SyntaxError("bad JSON"); },
+      async () => ({ not: "a capacity body" }),
+    ]) {
+      const rows = await collectLocalCapacity(["qwen"], deps({
+        reports: (days) => [report([{ model: "qwen3.8-flash-next", inTok: days === 1 ? 7 : 70 }])],
+        ...(farmCapacity ? { farmCapacity } : {}),
+      })) as any[];
+      expect(rows).toHaveLength(1);
+      expect(rows[0].local.farm).toBeUndefined();
+      expect(rows[0].spend).toMatchObject({ recentTokens: 7, monthTokens: 70 });
+    }
+  });
+
+  test("a failing routed reserve keeps the farm reading without the note", async () => {
+    const rows = await collectLocalCapacity(["qwen"], deps({
+      reports: (days) => [report([{ model: "qwen3.8-flash-next", inTok: days === 1 ? 1 : 1 }])],
+      farmCapacity: async () => ({ models: [{ max_concurrent_requests: 8 }] }),
+      farmReserve: async () => { throw new Error("routed missing"); },
+    })) as any[];
+    expect(rows[0].local.farm).toEqual({ slots: 8, observedAt: new Date(NOW).toISOString() });
+  });
+
+  test("never asks the farm router when no card is shown", async () => {
+    let calls = 0;
+    const rows = await collectLocalCapacity(["qwen"], deps({
+      farmCapacity: async () => { calls += 1; return {}; },
+    }));
+    expect(rows).toEqual([]);
+    expect(calls).toBe(0);
   });
 
 });

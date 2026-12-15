@@ -263,11 +263,15 @@ and run-out ETA. Other reset windows get a transparent live linear forecast.
 That fallback starts as soon as a new window begins, so newly reset Claude
 windows immediately show whether their capacity lasts until reset.
 Local Qwen is a separate self-hosted card: it is explicitly **Unlimited** only
-when the collector declares it so, followed by compact client-measured 24-hour
-and 30-day token totals. If no measured usage exists, the card says
-**Unavailable**. It has no quota window, reset forecast, or automatic routing
-recommendation. Repeated uploads keep the newest snapshot per machine before
-totals are added, so collector retries cannot inflate usage.
+when the collector declares it so, followed by a compact farm line —
+`Farm: 3/8 busy · 1 waiting · 33 tok/s per stream` — from the shared farm
+router, and compact client-measured 24-hour and 30-day token totals. The farm
+figures are global: merging machines keeps the newest reading and never sums,
+and a reading older than 12 minutes renders `not current`. If no measured
+usage exists, the card says **Unavailable**. It has no quota window, reset
+forecast, or automatic routing recommendation. Repeated uploads keep the newest
+snapshot per machine before totals are added, so collector retries cannot
+inflate usage.
 The collector retains recent-cycle burn measurements for planning: a 5-hour
 window looks back 30 minutes and a weekly window six hours. Capacity cards keep
 the compact pace signal and omit burn and run-out forecasts, which avoids

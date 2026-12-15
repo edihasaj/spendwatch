@@ -12,6 +12,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Report } from "./aggregate";
 import { build, reportsFrom } from "./build";
+import type { LocalQwenFarm } from "./limits";
 import { rollingDays } from "./periods";
 
 export type LocalProvider = "qwen";
@@ -29,6 +30,19 @@ export interface LocalCapacityDeps {
   exists(path: string): boolean;
   /** Extra file that marks a self-hosted Qwen client as configured on this machine. */
   qwenConfig?: string;
+  /**
+   * The farm router's `/v1/capacity` body, already parsed from JSON, or
+   * undefined on any failure (no token file, network error, non-200, bad
+   * JSON). Injected so tests need no network, and a failure only omits the
+   * farm figures.
+   */
+  farmCapacity?: () => Promise<unknown>;
+  /**
+   * Slots the routed scheduler keeps free for interactive use
+   * (`sources.qwen.reserve_slots` from `routed status --json`), or undefined
+   * when routed cannot answer. A nice-to-have read that must never fail the card.
+   */
+  farmReserve?: () => Promise<number | undefined>;
   /** Where the 30-day totals are kept between runs; without it every run reads the full month. */
   cache?: { read(): unknown; write(value: unknown): void };
 }
@@ -38,6 +52,13 @@ const MONTH_DAYS = 30;
 /** How old the 30-day totals may be. The 1-day window is always read fresh. */
 export const MONTH_TTL_MS = 30 * 60_000;
 const COMMAND_TIMEOUT_MS = 15_000;
+/** The farm router publishes its global live capacity here. */
+const FARM_CAPACITY_URL = "http://dgx.edihasaj.com:4000/v1/capacity";
+/** Bearer token for the farm router, per machine. Never logged, printed or stored. */
+const FARM_TOKEN_FILE = ".local/state/dgx-qwen/token";
+/** The farm line is a bonus on the card, so the card never waits past this. */
+const FARM_TIMEOUT_MS = 5_000;
+const FARM_RESERVE_TIMEOUT_MS = 3_000;
 const LOCAL_QWEN_MODEL = "qwen3.8-flash-next";
 const QWEN_CONFIGS = [
   ".codex/spark-implementer.config.toml",
@@ -46,6 +67,41 @@ const QWEN_CONFIGS = [
 
 const number = (value: unknown): number => typeof value === "number" && Number.isFinite(value) ? value : 0;
 const text = (value: unknown): string => typeof value === "string" ? value.trim() : "";
+const count = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+
+/**
+ * Validate one `/v1/capacity` body from the farm router. `running_requests`,
+ * `waiting_requests` and the speed keys are omitted (never zero) when the
+ * router has not measured them, so they stay absent here too. A body that
+ * names no figure at all is not a reading.
+ */
+export function parseFarmCapacity(raw: unknown, observedAtFallback: string): LocalQwenFarm | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const value = raw as Record<string, unknown>;
+  const models = Array.isArray(value.models) ? value.models : [];
+  let slots: number | undefined;
+  for (const entry of models) {
+    if (!entry || typeof entry !== "object") continue;
+    slots = count((entry as Record<string, unknown>).max_concurrent_requests);
+    if (slots !== undefined) break;
+  }
+  const running = count(value.running_requests);
+  const waiting = count(value.waiting_requests);
+  // Only the router's per-stream rate: the total generation rate is not a per-stream figure.
+  const streamTokensPerSecond = count(value.stream_tokens_per_second);
+  const observedAt = typeof value.observed_at === "number" && Number.isFinite(value.observed_at) && value.observed_at > 0
+    ? new Date(value.observed_at * 1000).toISOString()
+    : observedAtFallback;
+  if (slots === undefined && running === undefined && waiting === undefined && streamTokensPerSecond === undefined) return undefined;
+  return {
+    ...(slots !== undefined ? { slots } : {}),
+    ...(running !== undefined ? { running } : {}),
+    ...(waiting !== undefined ? { waiting } : {}),
+    ...(streamTokensPerSecond !== undefined ? { streamTokensPerSecond } : {}),
+    observedAt,
+  };
+}
 
 function fileCache(path: string): NonNullable<LocalCapacityDeps["cache"]> {
   return {
@@ -61,6 +117,16 @@ function fileCache(path: string): NonNullable<LocalCapacityDeps["cache"]> {
 
 export function defaultLocalCapacityDeps(): LocalCapacityDeps {
   const home = homedir();
+  const run: LocalCapacityDeps["run"] = async (command, args, env) => {
+    const child = Bun.spawn([command, ...args], {
+      stdin: "ignore", stdout: "pipe", stderr: "ignore", env: { ...process.env, ...env },
+    });
+    const timer = setTimeout(() => child.kill(), COMMAND_TIMEOUT_MS);
+    try {
+      const [stdout, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+      return { code, stdout };
+    } finally { clearTimeout(timer); }
+  };
   return {
     now: Date.now(),
     home,
@@ -68,20 +134,40 @@ export function defaultLocalCapacityDeps(): LocalCapacityDeps {
       const options = { top: 1, tolerateDivergentCopies: true };
       return reportsFrom(build(options, [rollingDays(Date.now(), days)]), options);
     },
-    run: async (command, args, env) => {
-      const child = Bun.spawn([command, ...args], {
-        stdin: "ignore", stdout: "pipe", stderr: "ignore", env: { ...process.env, ...env },
-      });
-      const timer = setTimeout(() => child.kill(), COMMAND_TIMEOUT_MS);
-      try {
-        const [stdout, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-        return { code, stdout };
-      } finally { clearTimeout(timer); }
-    },
+    run,
     which: (name) => Bun.which(name),
     exists: existsSync,
     qwenConfig: process.env.SPENDWATCH_QWEN_CONFIG,
     cache: fileCache(join(home, ".local/state/spendwatch/local-capacity.json")),
+    farmCapacity: async () => {
+      // The token stays inside this closure: it is never logged, printed or written anywhere.
+      let token: string;
+      try { token = readFileSync(join(home, FARM_TOKEN_FILE), "utf8").trim(); } catch { return undefined; }
+      if (!token) return undefined;
+      try {
+        const response = await fetch(FARM_CAPACITY_URL, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(FARM_TIMEOUT_MS),
+        });
+        if (!response.ok) return undefined;
+        return await response.json();
+      } catch { return undefined; }
+    },
+    farmReserve: async () => {
+      // A nice-to-have note: a missing, slow or broken `routed` leaves the farm reading untouched.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), FARM_RESERVE_TIMEOUT_MS);
+      });
+      (timer as unknown as { unref?: () => void } | undefined)?.unref?.();
+      try {
+        const result = await Promise.race([run("routed", ["status", "--json"]), deadline]);
+        if (!result || result.code !== 0) return undefined;
+        const sources = (JSON.parse(result.stdout) as Record<string, unknown>)?.sources as Record<string, unknown> | undefined;
+        const qwen = sources?.qwen as Record<string, unknown> | undefined;
+        return count(qwen?.reserve_slots);
+      } catch { return undefined; } finally { clearTimeout(timer); }
+    },
   };
 }
 
@@ -146,7 +232,37 @@ function windowLoader(deps: LocalCapacityDeps): (days: number) => WindowTotals {
   };
 }
 
-function qwenRows(deps: LocalCapacityDeps, window: (days: number) => WindowTotals): unknown[] {
+/**
+ * Reads the farm router once per run, however many rows the run produces.
+ * Any failure — no token file, network error, non-200, bad JSON — simply
+ * leaves the farm figures off the card.
+ */
+function farmLoader(deps: LocalCapacityDeps): () => Promise<LocalQwenFarm | undefined> {
+  let pending: Promise<LocalQwenFarm | undefined> | undefined;
+  return () => {
+    if (!pending) {
+      pending = (async () => {
+        if (!deps.farmCapacity) return undefined;
+        let body: unknown;
+        try { body = await deps.farmCapacity(); } catch { return undefined; }
+        const farm = parseFarmCapacity(body, isoSeconds(deps.now));
+        if (!farm) return undefined;
+        // The routed scheduler starts workers only while the reserve slots stay
+        // free. The note is optional; its failure must not lose the reading.
+        let reserveSlots: number | undefined;
+        try { reserveSlots = await deps.farmReserve?.(); } catch {}
+        return reserveSlots === undefined ? farm : { ...farm, reserveSlots };
+      })();
+    }
+    return pending;
+  };
+}
+
+async function qwenRows(
+  deps: LocalCapacityDeps,
+  window: (days: number) => WindowTotals,
+  loadFarm: () => Promise<LocalQwenFarm | undefined>,
+): Promise<unknown[]> {
   const configured = [...QWEN_CONFIGS.map((path) => `${deps.home}/${path}`), ...(deps.qwenConfig ? [deps.qwenConfig] : [])]
     .some((path) => deps.exists(path));
   let recent: number | undefined;
@@ -155,6 +271,7 @@ function qwenRows(deps: LocalCapacityDeps, window: (days: number) => WindowTotal
   try { month = window(MONTH_DAYS).qwenTokens; } catch {}
   const observed = (recent ?? 0) > 0 || (month ?? 0) > 0;
   if (!configured && !observed) return [];
+  const farm = await loadFarm();
   const measured = recent !== undefined && month !== undefined;
   const detail = !measured ? "Self-hosted Qwen usage report unavailable on this machine."
     : observed ? "Self-hosted Qwen usage recorded on this machine." : "Self-hosted Qwen configured on this machine.";
@@ -162,7 +279,7 @@ function qwenRows(deps: LocalCapacityDeps, window: (days: number) => WindowTotal
     provider: "qwen",
     account: "Local Qwen",
     usage: { accountEmail: "Local Qwen", loginMethod: "self-hosted", updatedAt: isoSeconds(deps.now) },
-    local: { unlimited: true, model: LOCAL_QWEN_MODEL, detail },
+    local: { unlimited: true, model: LOCAL_QWEN_MODEL, detail, ...(farm ? { farm } : {}) },
     // Self-hosted tokens carry no money.
     ...(measured ? { spend: { recentUsd: 0, recentTokens: recent, recentHours: 24, monthUsd: 0, monthTokens: month, monthDays: MONTH_DAYS } } : {}),
   }];
@@ -178,10 +295,11 @@ export async function collectLocalCapacity(
   onFailure?: (provider: LocalProvider, message: string) => void,
 ): Promise<unknown[]> {
   const window = windowLoader(deps);
+  const loadFarm = farmLoader(deps);
   const rows: unknown[] = [];
   for (const provider of providers) {
     try {
-      rows.push(...qwenRows(deps, window));
+      rows.push(...await qwenRows(deps, window, loadFarm));
     } catch (error) {
       onFailure?.(provider, error instanceof Error ? error.message : String(error));
     }
