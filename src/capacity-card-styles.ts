@@ -33,6 +33,9 @@ export const CAPACITY_CARD_CSS = `
 .pace strong{color:var(--accent);font-weight:400}
 .limit.unreadable .limit-head strong{color:var(--warn);font-size:11px}
 .limit.unreadable .pace{color:var(--muted)}
+/* The Farm line is a run of figures, not one headline; at headline size it
+ * wraps across several lines and makes the card much taller. */
+.limit.farm .limit-head strong{font:11px/1.4 "Fragment Mono",monospace;letter-spacing:0;text-align:right}
 .track.stale>i{background:var(--muted);opacity:.4}
 .limit.balance .limit-meta{margin-top:4px}
 .capacity-plan{margin-top:auto;border-top:1px solid var(--line)}

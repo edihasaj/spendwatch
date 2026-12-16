@@ -839,7 +839,7 @@ function farmBlockHtml(farm: LocalQwenFarm | undefined, nowMs: number): string {
   const summary = farmSummary(farm);
   if (!summary) return "";
   const fresh = farmFresh(farm, nowMs);
-  return `<section class="limit local-usage ${fresh ? "good" : "unreadable stale"}"${fresh ? "" : ' title="Farm reading is not current"'}>
+  return `<section class="limit local-usage farm ${fresh ? "good" : "unreadable stale"}"${fresh ? "" : ' title="Farm reading is not current"'}>
     <div class="limit-head"><span>Farm</span><strong>${esc(summary)}${fresh ? "" : " · not current"}</strong></div>
   </section>`;
 }
