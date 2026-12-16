@@ -264,7 +264,7 @@ That fallback starts as soon as a new window begins, so newly reset Claude
 windows immediately show whether their capacity lasts until reset.
 Local Qwen is a separate self-hosted card: it is explicitly **Unlimited** only
 when the collector declares it so, followed by a compact farm line —
-`Farm: 3/8 busy · 1 waiting · 33 tok/s per stream` — from the shared farm
+`Farm: 3/8 busy · 1 waiting · 33 tok/s · up to 6` — from the shared farm
 router, and compact client-measured 24-hour and 30-day token totals. The farm
 figures are global: merging machines keeps the newest reading and never sums,
 and a reading older than 12 minutes renders `not current`. If no measured

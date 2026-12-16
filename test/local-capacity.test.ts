@@ -197,10 +197,10 @@ describe("local Qwen capacity", () => {
     const card = html.slice(html.indexOf('data-account-key="qwen:local qwen"'));
     const qwenCard = card.slice(0, card.indexOf("</article>"));
     expect(qwenCard).toContain("Farm");
-    expect(qwenCard).toContain("3/8 busy · 1 waiting · 33 tok/s per stream · up to 6 for workers");
+    expect(qwenCard).toContain("3/8 busy · 1 waiting · 33 tok/s · up to 6");
     expect(qwenCard).not.toContain("not current");
     expect(renderLimitsText([account], Date.parse("2026-10-19T10:06:00Z")))
-      .toContain("\tFarm 3/8 busy · 1 waiting · 33 tok/s per stream · up to 6 for workers");
+      .toContain("\tFarm 3/8 busy · 1 waiting · 33 tok/s · up to 6");
 
     // Just over one collector interval later it still counts as current.
     const lateHtml = renderLimitsHtml([account], { generatedAt: Date.parse("2026-10-19T10:11:00Z") });

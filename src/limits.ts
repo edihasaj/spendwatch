@@ -814,7 +814,7 @@ function farmFresh(farm: LocalQwenFarm, nowMs: number): boolean {
   return Number.isFinite(at) && at <= nowMs && nowMs - at <= FARM_STALE_MS;
 }
 
-/** The compact farm figures: "3/8 busy · 1 waiting · 33 tok/s per stream". */
+/** The compact farm figures: "3/8 busy · 1 waiting · 33 tok/s · up to 6". */
 function farmSummary(farm: LocalQwenFarm): string {
   const parts: string[] = [];
   const active = [farm.running, farm.waiting].filter((value): value is number => value !== undefined);
@@ -825,10 +825,10 @@ function farmSummary(farm: LocalQwenFarm): string {
     parts.push(`${farm.slots} slots`);
   }
   if (farm.waiting !== undefined) parts.push(`${farm.waiting} waiting`);
-  if (farm.streamTokensPerSecond !== undefined) parts.push(`${Math.round(farm.streamTokensPerSecond)} tok/s per stream`);
+  if (farm.streamTokensPerSecond !== undefined) parts.push(`${Math.round(farm.streamTokensPerSecond)} tok/s`);
   if (farm.reserveSlots !== undefined) {
     parts.push(farm.slots !== undefined && farm.slots >= farm.reserveSlots
-      ? `up to ${farm.slots - farm.reserveSlots} for workers`
+      ? `up to ${farm.slots - farm.reserveSlots}`
       : `router keeps ${farm.reserveSlots} free`);
   }
   return parts.join(" · ");
