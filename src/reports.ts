@@ -100,6 +100,8 @@ export function sourceLabel(source: string): string {
     mission: "Mission Runtime",
     autoreview: "AutoReview",
     gemini: "Gemini",
+    threadvoice: "Threadvoice",
+    wieldr: "Wieldr",
   };
   const agentLabel = known[agent] ?? agent;
   return machine ? `${machine} · ${agentLabel}` : agentLabel;

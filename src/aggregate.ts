@@ -29,7 +29,7 @@ interface StreamState {
   currentPromptKey?: string;
   toolUse: Map<string, { name: string; argChars: number; idx: number; promptKey?: string; sub?: string; deep?: string; detail?: string }>;
   results: Array<{ name: string; tokens: number; idx: number; promptKey?: string; sub?: string; deep?: string; detail?: string; error?: boolean; exit?: number }>;
-  usage: Map<string, { agent?: AgentTag; model?: string; modelProvider?: string; usage: Usage; costUsd?: number; promptKey?: string; lastTs: number; gateway?: GatewayMark; accountAttribution?: AccountAttribution }>;
+  usage: Map<string, { agent?: AgentTag; model?: string; modelProvider?: string; usage: Usage; costUsd?: number; unpriced?: boolean; promptKey?: string; lastTs: number; gateway?: GatewayMark; accountAttribution?: AccountAttribution }>;
   firstUserText?: string;
 }
 
@@ -82,6 +82,8 @@ export interface ModelRow {
   cacheReadTok: number;
   cacheWriteTok: number;
   cost: number;
+  /** Calls of this model no dated rate covers; their cost shows as `unavailable`, like OpenRouter's unpriced rows. */
+  unpricedCalls?: number;
 }
 /**
  * A gateway-marked call a Codex or Claude report billed itself because no ledger on its Mac held the row: everything
@@ -282,7 +284,7 @@ export class Aggregator {
           prior.usage.cache5m === e.usage.cache5m && prior.usage.cache1h === e.usage.cache1h;
         s.usage.set(e.requestId, {
           model: e.model, modelProvider: e.modelProvider, usage: e.usage, costUsd: e.costUsd, promptKey: s.currentPromptKey,
-          lastTs: e.ts, gateway: e.gateway, ...(e.agent ? { agent: e.agent } : {}),
+          lastTs: e.ts, gateway: e.gateway, ...(e.agent ? { agent: e.agent } : {}), ...(e.unpriced ? { unpriced: true } : {}),
           // An event that names its own account (Antigravity, from the log of the process that made the call) wins;
           // otherwise a streamed rewrite keeps the account its first version had.
           ...(e.accountAttribution ? { accountAttribution: e.accountAttribution }
@@ -390,8 +392,8 @@ export class Aggregator {
         if (callIndex !== undefined) includedCallIndices.add(callIndex);
         apiCalls++;
         const tokens = u.usage.input + u.usage.output + u.usage.cacheRead + u.usage.cache5m + u.usage.cache1h;
-        const priceKnown = u.costUsd !== undefined || !usagePriceFor(u.model, u.usage, u.modelProvider, u.lastTs).unknown;
-        const cost = u.costUsd ?? usageCost(u.model, u.usage, u.modelProvider, u.lastTs);
+        const priceKnown = u.costUsd !== undefined || (!u.unpriced && !usagePriceFor(u.model, u.usage, u.modelProvider, u.lastTs).unknown);
+        const cost = u.costUsd ?? (u.unpriced ? 0 : usageCost(u.model, u.usage, u.modelProvider, u.lastTs));
         totalTokens += tokens;
         totalCost += cost;
         acc.tokens += tokens;
@@ -409,6 +411,7 @@ export class Aggregator {
         let m = models.get(mk);
         if (!m) models.set(mk, (m = { model: mk, calls: 0, inTok: 0, outTok: 0, cacheReadTok: 0, cacheWriteTok: 0, cost: 0 }));
         m.calls++;
+        if (!priceKnown) m.unpricedCalls = (m.unpricedCalls ?? 0) + 1;
         m.inTok += u.usage.input;
         m.outTok += u.usage.output;
         m.cacheReadTok += u.usage.cacheRead;

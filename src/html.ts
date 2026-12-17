@@ -332,7 +332,7 @@ function agentPanel(
         "",
         dataTable(
           [{ head: "model", bar: true }, { head: "tokens", num: true }, { head: "calls", num: true }, { head: "in", num: true }, { head: "out", num: true }, { head: "cache rd", num: true }, { head: "cache wr", num: true }, { head: "$ est.", num: true }],
-          r.models.map((m) => [m.model, fmtTok(m.inTok + m.outTok + m.cacheReadTok + m.cacheWriteTok), String(m.calls), fmtTok(m.inTok), fmtTok(m.outTok), fmtTok(m.cacheReadTok), fmtTok(m.cacheWriteTok), fmtUsd(m.cost)]),
+          r.models.map((m) => [m.model, fmtTok(m.inTok + m.outTok + m.cacheReadTok + m.cacheWriteTok), m.unpricedCalls ? `${m.calls} · ${m.unpricedCalls} unpriced` : String(m.calls), fmtTok(m.inTok), fmtTok(m.outTok), fmtTok(m.cacheReadTok), fmtTok(m.cacheWriteTok), m.unpricedCalls ? "unavailable" : fmtUsd(m.cost)]),
           r.models.map((m) => m.inTok + m.outTok + m.cacheReadTok + m.cacheWriteTok),
         ),
       ),

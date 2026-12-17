@@ -168,7 +168,7 @@ export function renderReport(r: Report, opts: { width?: number; heading?: boolea
   out.push(
     table(
       ["model", "calls", "in", "out", "cache rd", "cache wr", "$"],
-      r.models.map((m) => [m.model, String(m.calls), fmtTok(m.inTok), fmtTok(m.outTok), fmtTok(m.cacheReadTok), fmtTok(m.cacheWriteTok), fmtUsd(m.cost)]),
+      r.models.map((m) => [m.model, m.unpricedCalls ? `${m.calls} · ${m.unpricedCalls} unpriced` : String(m.calls), fmtTok(m.inTok), fmtTok(m.outTok), fmtTok(m.cacheReadTok), fmtTok(m.cacheWriteTok), m.unpricedCalls ? "unavailable" : fmtUsd(m.cost)]),
       new Set([1, 2, 3, 4, 5, 6]),
     ),
   );
