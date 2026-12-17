@@ -38,7 +38,7 @@ install -m 0755 spendwatch /opt/homebrew/bin/spendwatch
 
 ```sh
 bun src/cli.ts report                      # all agents, past 30 days
-bun src/cli.ts report --agent codex        # one agent (claude,codex,grok,pi,omp,copilot,mission,autoreview,gemini)
+bun src/cli.ts report --agent codex        # one agent (claude,codex,grok,pi,omp,copilot,mission,autoreview,gemini,threadvoice,wieldr)
 bun src/cli.ts report --project chat-sql   # filter by project substring
 bun src/cli.ts report --month 2026-08      # one calendar month
 bun src/cli.ts report --months 3           # this month plus the two before it
@@ -614,6 +614,8 @@ service account across machines. Filter with `--account <substr>`.
 | Copilot CLI | `~/.copilot/session-store.db` | ✓ per-request token usage and reported AI-credit value |
 | Mission Runtime | `~/Projects/mission-runtime/.mission-runtime/authority.sqlite` (or `$MISSION_RUNTIME_DB_PATH`) | ✓ per attempt and model, from its own usage records |
 | AutoReview | a job-ledger JSONL named by an `autoreview` config root | ✓ per attempt and model, from its own usage records |
+| Threadvoice | monthly `speech-usage-*.jsonl` ledgers in a directory named by a `threadvoice` config root | ✓ per call, priced from a dated speech price table |
+| Wieldr | monthly `speech-usage-*.jsonl` ledgers in a directory named by a `wieldr` config root | ✓ per call, priced from a dated speech price table |
 | Gemini CLI  | `~/.gemini/tmp/*/chats/session-*.jsonl` and their subagent transcripts, plus gateway `gemini-subscription` rows | ✓ (list-price estimate) |
 | Subscription gateway | `<state>/usage/usage-YYYY-MM.jsonl` | ✓ per-call tokens, plus AI credits for Copilot rows |
 
@@ -653,6 +655,15 @@ dated at its last update). Input is gross in the record; Spendwatch bills the ca
 and cache-write tokens apart from the rest, and uses the reported cost when the
 record has one. Without an `account` in the config, the account is the
 entry's provider.
+
+Threadvoice and the Wieldr server likewise leave no transcripts: each appends a
+`speech-usage.v1` JSONL ledger per month about the speech calls it paid for, and
+Spendwatch reads it as the two config-root-only sources `threadvoice` and
+`wieldr`. Each line is one provider call, deduped by its own `id`, and priced
+from a dated list-price table (unpriced models show `unavailable`, estimated
+ones say `(estimate)`); failed `ok:false` lines count neither cost nor request.
+The ledger format, the roots, the price table with its sources and the rules
+for what is not counted live in `docs/app-speech.md`.
 
 Codex calls are read per response: one call for each `token_usage_record`
 (its `response_id` is the call), falling back to `token_count` events for

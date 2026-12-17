@@ -62,7 +62,9 @@ export interface GatewayMark {
 
 export type Event =
   | { t: "prompt"; sessionId: string; promptId: string; text: string; sidechain: boolean; ts: number }
-  | { t: "api"; sessionId: string; requestId: string; model?: string; modelProvider?: string; usage: Usage; costUsd?: number; sidechain: boolean; ts: number; gateway?: GatewayMark; accountAttribution?: AccountAttribution; agent?: AgentTag }
+  | { t: "api"; sessionId: string; requestId: string; model?: string; modelProvider?: string; usage: Usage; costUsd?: number; sidechain: boolean; ts: number; gateway?: GatewayMark; accountAttribution?: AccountAttribution; agent?: AgentTag;
+    /** True when no dated rate covers this call: its cost shows as `unavailable`, never as a free $0. */
+    unpriced?: boolean }
   | { t: "tooluse"; sessionId: string; requestId: string; id: string; name: string; argChars: number; sub?: string; deep?: string; detail?: string; ts: number }
   | { t: "toolresult"; sessionId: string; id: string; chars: number; error?: boolean; exit?: number; ts: number }
   | { t: "meta"; sessionId: string; project?: string; model?: string; ts: number }

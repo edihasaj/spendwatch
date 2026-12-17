@@ -1,6 +1,16 @@
 # Changelog
 
 ## Unreleased
+- Read the `speech-usage.v1` ledgers the Threadvoice Mac app and the Wieldr
+  server append about the speech calls they pay for, as two new config-root-only
+  sources, `threadvoice` and `wieldr` (`studio:wieldr` as usual). Each monthly
+  `speech-usage-*.jsonl` line is one provider call, deduped by its own `id`, and
+  priced from a dated USD table (OpenAI TTS/STT, Gemini TTS with its 2027 rate
+  switch, ElevenLabs, Google Cloud TTS/STT) that prefers provider-reported
+  tokens or billed seconds over characters and audio seconds. A model with no
+  confirmed price is unpriced: its row shows `unavailable`, never a free $0, and
+  estimated rows say `(estimate)`. Failed `ok:false` lines count neither cost
+  nor request. See `docs/app-speech.md`.
 - Show how many concurrent Qwen sessions the DGX farm can run right now on the
   Local Qwen card. `capacity-current --provider local` reads the farm router's
   `GET /v1/capacity` once per run (5-second cap, bearer token from
