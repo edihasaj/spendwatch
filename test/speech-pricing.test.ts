@@ -96,8 +96,15 @@ describe("speech pricing", () => {
     expect(cost({ provider: "gemini", model: "gemini-3.1-flash-tts-preview", operation: "tts", characters: 100, provider_usage: usage })).toBeCloseTo(0.021, 12);
   });
 
-  test("Gemini transcription models are unpriced, never guessed", () => {
-    expect(cost({ provider: "gemini", model: "gemini-transcribe-1", operation: "stt", provider_usage: { promptTokenCount: 500, candidatesTokenCount: 50 } })).toBeUndefined();
+  test("Gemini transcription bills reported tokens, thinking as output, and falls back to the per-minute estimate", () => {
+    // 500 x $1.25/1M + 50 x $7.50/1M
+    expect(cost({ provider: "gemini", model: "gemini-transcribe-1", operation: "stt", provider_usage: { promptTokenCount: 500, candidatesTokenCount: 50 } })).toBeCloseTo(0.001, 12);
+    // Interactions shape; 10 thinking tokens bill as output: 500 x $2/1M + 60 x $12/1M
+    expect(cost({ provider: "gemini", model: "gemini-3.5-transcribe", operation: "stt", provider_usage: { total_input_tokens: 500, total_output_tokens: 50, total_thought_tokens: 10 } })).toBeCloseTo(0.00172, 12);
+    const fallback = price({ provider: "gemini", model: "gemini-transcribe-1", operation: "stt", audio_seconds: 90 });
+    expect(fallback?.costUsd).toBeCloseTo(0.0048, 12);
+    expect(fallback?.estimate).toBe(true);
+    expect(cost({ provider: "gemini", model: "gemini-transcribe-live-1", operation: "stt", audio_seconds: 60 })).toBeUndefined();
   });
 
   test("ElevenLabs bills list prices from characters, not the credit figure, and Scribe per audio hour", () => {

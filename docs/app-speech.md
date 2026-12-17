@@ -114,7 +114,9 @@ Official pages read 2026-12-17: OpenAI (`openai.com/api/pricing`,
 | gemini | `gemini-2.5-pro-preview-tts` | $1.00 / $20.00 per 1M |
 | gemini | `gemini-3.1-flash-tts-preview` | $1.00 / $20.00 per 1M |
 | gemini | TTS tokens | reported `total_input_tokens`/`total_output_tokens` (or `promptTokenCount`/`candidatesTokenCount`) when present; else input = ceil(characters/4) and output = audio_seconds x 25 (25 audio tokens per second) — an estimate |
-| gemini | transcription models (e.g. `gemini-transcribe-1`) | **unpriced** — no confirmed price; never guessed |
+| gemini | `gemini-transcribe-1` (stt) | $1.25/1M audio input tokens, $7.50/1M output tokens (thinking included); without reported tokens, Google's blended estimate of $0.0032 per minute of `audio_seconds` (marked estimate) |
+| gemini | `gemini-3.5-transcribe` (stt, deprecated) | $2.00/1M input, $12.00/1M output; fallback $0.005 per minute (estimate) |
+| gemini | other transcription models (e.g. `gemini-transcribe-live-1`) | **unpriced**, never guessed |
 | elevenlabs | `eleven_multilingual_v2`, `eleven_v3`, `eleven_v4` | $0.08 per 1,000 characters |
 | elevenlabs | `eleven_flash_v2_5`, `eleven_turbo_v2_5` | $0.04 per 1,000 characters |
 | elevenlabs | Scribe (`scribe_v2`, `scribe_v3`) | $0.20 per audio hour of `audio_seconds` |

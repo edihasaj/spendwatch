@@ -65,6 +65,27 @@ function geminiTts(model: string, tsMs: number): TtsRate[] | undefined {
   return undefined;
 }
 
+// Gemini transcription (ai.google.dev/gemini-api/docs/pricing, read 2026-12-17): audio input per 1M tokens and text
+// output (thinking included) per 1M tokens, plus Google's blended per-minute estimate (25 audio tokens per second in,
+// 175 text tokens per minute out) for a line with no reported tokens.
+const GEMINI_STT: Record<string, { input: number; output: number; perMinute: number }> = {
+  "gemini-transcribe-1": { input: 1.25, output: 7.5, perMinute: 0.0032 },
+  "gemini-3.5-transcribe": { input: 2, output: 12, perMinute: 0.005 },
+};
+
+function geminiTranscription(line: SpeechLine, model: string): SpeechPrice | undefined {
+  const rate = GEMINI_STT[model];
+  if (!rate) return undefined;
+  const usage = line.provider_usage;
+  const input = reported(usage, "total_input_tokens", "promptTokenCount");
+  const output = reported(usage, "total_output_tokens", "candidatesTokenCount");
+  if (input !== undefined || output !== undefined) {
+    const thoughts = reported(usage, "total_thought_tokens", "thoughtsTokenCount") ?? 0;
+    return { costUsd: per(input ?? 0, rate.input) + per((output ?? 0) + thoughts, rate.output), estimate: false };
+  }
+  return line.audio_seconds === undefined ? undefined : { costUsd: perMinute(line.audio_seconds, rate.perMinute), estimate: true };
+}
+
 /** Google Cloud TTS is billed by voice family; the voice name arrives in `voice`, sometimes in `model`. */
 function googleCloudTtsRate(voice: string): number | undefined {
   const v = voice.toLowerCase();
@@ -133,7 +154,7 @@ export function speechPrice(line: SpeechLine): SpeechPrice | undefined {
   }
 
   if (line.provider === "gemini") {
-    if (line.operation !== "tts") return undefined; // Transcription models (e.g. `gemini-transcribe-1`) have no confirmed price: unpriced, never guessed.
+    if (line.operation !== "tts") return geminiTranscription(line, model);
     const rates = geminiTts(model, ts);
     if (!rates) return undefined;
     const rate = pickEra(rates, ts);

@@ -32,7 +32,7 @@ function world(): { config: string } {
   writeFileSync(join(wd, `speech-usage-${MONTH}.jsonl`), [
     line({ id: id(5), app: "wieldr", client: "server", provider: "gemini", model: "gemini-3.8-flash-tts", operation: "tts", voice: "Kore", characters: 88, audio_seconds: 5.71, provider_usage: { total_tokens: 164, total_input_tokens: 21, input_tokens_by_modality_TEXT: 21, total_output_tokens: 143, output_tokens_by_modality_AUDIO: 143, total_cached_tokens: 0, total_thought_tokens: 30 } }),
     line({ id: id(6), app: "wieldr", client: "server", provider: "openai", model: "gpt-4o-transcribe", operation: "stt", provider_usage: { input_tokens: 1500, output_tokens: 200, total_tokens: 1700, input_token_details_audio_tokens: 1000, input_token_details_text_tokens: 500 } }),
-    line({ id: id(7), app: "wieldr", client: "server", provider: "gemini", model: "gemini-transcribe-1", operation: "stt", provider_usage: { promptTokenCount: 500, candidatesTokenCount: 50 } }), // unpriced
+    line({ id: id(7), app: "wieldr", client: "server", provider: "gemini", model: "gemini-transcribe-live-1", operation: "stt", provider_usage: { promptTokenCount: 500, candidatesTokenCount: 50 } }), // unpriced
     line({ id: id(5), app: "wieldr", client: "server", provider: "gemini", model: "gemini-3.8-flash-tts", operation: "tts", voice: "Kore", characters: 88, audio_seconds: 5.71, provider_usage: { total_tokens: 164, total_input_tokens: 21, input_tokens_by_modality_TEXT: 21, total_output_tokens: 143, output_tokens_by_modality_AUDIO: 143, total_cached_tokens: 0, total_thought_tokens: 30 } }), // same line re-appended: counted once
   ].join("\n") + "\n");
   const config = join(dir, "config.json");
@@ -87,7 +87,7 @@ describe("app speech sources", () => {
       const report = agg.report(10);
       // id(5) appears twice on disk and id(7) is unpriced but still a call: three calls, no fourth.
       expect(report.apiCalls).toBe(3);
-      expect(report.models.map((m) => m.model).sort()).toEqual(["gemini-3.8-flash-tts", "gemini-transcribe-1 (unpriced)", "gpt-4o-transcribe"]);
+      expect(report.models.map((m) => m.model).sort()).toEqual(["gemini-3.8-flash-tts", "gemini-transcribe-live-1 (unpriced)", "gpt-4o-transcribe"]);
       const unpriced = report.models.find((m) => m.model.endsWith("(unpriced)"))!;
       expect(unpriced.unpricedCalls).toBe(1);
       expect(unpriced.cost).toBe(0);
@@ -146,7 +146,7 @@ describe("app speech sources", () => {
       const html = renderHtml(labelReports(reports, "studio"), { generatedAt: 1, days: 30 });
       expect(html).toContain("studio · Wieldr");
       expect(html).toContain("studio · Threadvoice");
-      expect(html).toContain("gemini-transcribe-1 (unpriced)");
+      expect(html).toContain("gemini-transcribe-live-1 (unpriced)");
       expect(html).toContain('<span class="v">unavailable</span>');
     });
   });
