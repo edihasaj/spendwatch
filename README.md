@@ -614,8 +614,8 @@ service account across machines. Filter with `--account <substr>`.
 | Copilot CLI | `~/.copilot/session-store.db` | ✓ per-request token usage and reported AI-credit value |
 | Mission Runtime | `~/Projects/mission-runtime/.mission-runtime/authority.sqlite` (or `$MISSION_RUNTIME_DB_PATH`) | ✓ per attempt and model, from its own usage records |
 | AutoReview | a job-ledger JSONL named by an `autoreview` config root | ✓ per attempt and model, from its own usage records |
-| Threadvoice | monthly `speech-usage-*.jsonl` ledgers in a directory named by a `threadvoice` config root | ✓ per call, priced from a dated speech price table |
-| Wieldr | monthly `speech-usage-*.jsonl` ledgers in a directory named by a `wieldr` config root | ✓ per call, priced from a dated speech price table |
+| Threadvoice | monthly `speech-usage-*.jsonl` ledgers in `~/Library/Application Support/Threadvoice/usage` (or a `threadvoice` config root) | ✓ per call, priced from a dated speech price table |
+| Wieldr | monthly `speech-usage-*.jsonl` ledgers in `~/.local/state/mission-runtime/speech-usage` (or a `wieldr` config root) | ✓ per call, priced from a dated speech price table |
 | Gemini CLI  | `~/.gemini/tmp/*/chats/session-*.jsonl` and their subagent transcripts, plus gateway `gemini-subscription` rows | ✓ (list-price estimate) |
 | Subscription gateway | `<state>/usage/usage-YYYY-MM.jsonl` | ✓ per-call tokens, plus AI credits for Copilot rows |
 
@@ -658,8 +658,8 @@ entry's provider.
 
 Threadvoice and the Wieldr server likewise leave no transcripts: each appends a
 `speech-usage.v1` JSONL ledger per month about the speech calls it paid for, and
-Spendwatch reads it as the two config-root-only sources `threadvoice` and
-`wieldr`. Each line is one provider call, deduped by its own `id`, and priced
+Spendwatch reads it as the two sources `threadvoice` and `wieldr`, from each
+app's default ledger directory. Each line is one provider call, deduped by its own `id`, and priced
 from a dated list-price table (unpriced models show `unavailable`, estimated
 ones say `(estimate)`); failed `ok:false` lines count neither cost nor request.
 The ledger format, the roots, the price table with its sources and the rules

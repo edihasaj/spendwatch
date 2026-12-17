@@ -23,7 +23,7 @@ import { assertSafeCodexCompressedRollout, codexRolloutSnapshot } from "./codex-
 import { collectCopilot, defaultCopilotRoots } from "./copilot";
 import { defaultMissionRoots, readMission } from "./mission";
 import { collectAutoreview } from "./autoreview";
-import { collectAppSpeech } from "./app-speech";
+import { collectAppSpeech, defaultSpeechLedgerDir } from "./app-speech";
 import { GatewayIndex, type GatewayLedger } from "./gateway";
 import { collectClaudeSourceFiles } from "./claude-source-files";
 import {
@@ -604,11 +604,15 @@ export function discover(opts: { sinceMs: number; project?: string; agents?: Set
     }
   }
 
-  // Threadvoice and the Wieldr server append a speech-usage.v1 ledger per month; like AutoReview they have no
-  // default location: only a config root enables each. Asked for by name without one, each says what is missing.
+  // Threadvoice and the Wieldr server append a speech-usage.v1 ledger per month. Without a config file each is read
+  // from its app's own default directory when that exists, so enabling it never needs a config file (a config file
+  // with roots replaces every default, as for the other sources). Asked for by name without a ledger, each says so.
   for (const agent of ["threadvoice", "wieldr"] as const) {
     if (!want(agent)) continue;
-    const roots: RootCfg[] = cfg ? cfg.filter((r) => r.agent === agent) : [];
+    const fallback = cfg ? undefined : defaultSpeechLedgerDir(agent);
+    const roots: RootCfg[] = cfg
+      ? cfg.filter((r) => r.agent === agent)
+      : fallback && (existsSync(fallback) || opts.agents?.has(agent)) ? [{ agent, path: fallback, account: undefined }] : [];
     if (roots.length > 0) {
       const files = roots.flatMap((r) => collectAppSpeech(r.path, opts.sinceMs, r.account, opts.project));
       const present = roots.some((r) => existsSync(r.path));

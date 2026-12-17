@@ -2,7 +2,8 @@
 // their speech calls (the shared `speech-usage.v1` format, see docs/app-speech.md). Only the ledger directory
 // from a config root is read, in full on every discovery, like AutoReview's job ledger.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { homedir } from "node:os";
 import { inProject } from "./agent-usage";
 import { asSpeechLine, speechEvents, type SpeechLine } from "./speech-usage";
 import type { SourceFile } from "./sources";
@@ -57,4 +58,26 @@ export function collectAppSpeech(dir: string, sinceMs: number, account?: string,
 
 function readdirSafe(dir: string): string[] {
   try { return readdirSync(dir); } catch { return []; }
+}
+
+const expandHome = (path: string): string => (path.startsWith("~/") ? join(homedir(), path.slice(2)) : path);
+
+/**
+ * Where each app writes its ledger when no config root names it. Wieldr: `MISSION_RUNTIME_SPEECH_USAGE_DIR`, else
+ * `speech-usage/` beside `MISSION_RUNTIME_DB_PATH`, else `~/.local/state/mission-runtime/speech-usage`. Threadvoice:
+ * `THREADVOICE_SPEECH_USAGE_DIR`, else `~/Library/Application Support/Threadvoice/usage`. Undefined when the app's
+ * ledger is switched off.
+ */
+export function defaultSpeechLedgerDir(app: "threadvoice" | "wieldr"): string | undefined {
+  if (app === "wieldr") {
+    const configured = process.env.MISSION_RUNTIME_SPEECH_USAGE_DIR?.trim();
+    if (configured === "off") return undefined;
+    if (configured) return expandHome(configured);
+    const db = process.env.MISSION_RUNTIME_DB_PATH?.trim();
+    if (db) return join(dirname(expandHome(db)), "speech-usage");
+    return join(homedir(), ".local", "state", "mission-runtime", "speech-usage");
+  }
+  const configured = process.env.THREADVOICE_SPEECH_USAGE_DIR?.trim();
+  if (configured) return expandHome(configured);
+  return join(homedir(), "Library", "Application Support", "Threadvoice", "usage");
 }

@@ -2,8 +2,8 @@
 
 ## Unreleased
 - Read the `speech-usage.v1` ledgers the Threadvoice Mac app and the Wieldr
-  server append about the speech calls they pay for, as two new config-root-only
-  sources, `threadvoice` and `wieldr` (`studio:wieldr` as usual). Each monthly
+  server append about the speech calls they pay for, as two new sources read
+  from each app's default ledger directory, `threadvoice` and `wieldr` (`studio:wieldr` as usual). Each monthly
   `speech-usage-*.jsonl` line is one provider call, deduped by its own `id`, and
   priced from a dated USD table (OpenAI TTS/STT, Gemini TTS with its 2027 rate
   switch, ElevenLabs, Google Cloud TTS/STT) that prefers provider-reported

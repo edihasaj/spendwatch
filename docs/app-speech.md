@@ -3,14 +3,14 @@ summary: "Threadvoice and the Wieldr server append speech-usage.v1 ledgers; Spen
 read_when:
   - Changing the speech-usage.v1 ledger format or the apps that write it.
   - Adding or changing speech model pricing (src/speech-pricing.ts).
-  - Changing the threadvoice or wieldr source or its config roots.
+  - Changing the threadvoice or wieldr source, its default directories or its config roots.
 ---
 
 # App speech spend
 
 Threadvoice (a Mac app) and the Wieldr server make real paid calls to speech
 providers and leave no transcripts. Each appends a `speech-usage.v1` ledger
-about its own calls, and Spendwatch reads it as two config-root-only sources,
+about its own calls, and Spendwatch reads it as two sources,
 `threadvoice` and `wieldr`, attributed to the machine label as usual
 (`studio:wieldr`).
 
@@ -63,10 +63,20 @@ Rules:
 
 ## Enabling a source
 
-Neither source has a default location: only a config root enables it, as with
-AutoReview. The root's `path` is the ledger **directory**; its monthly files
-(`speech-usage-YYYY-MM.jsonl`) are all read, whole, on every discovery. An id
-seen twice is one call. In `~/.config/spendwatch/config.json`:
+No config file is needed. Without one, each source reads its app's own ledger
+directory when that directory exists, and stays out of the report otherwise:
+
+| Source | Default directory |
+| --- | --- |
+| `wieldr` | `MISSION_RUNTIME_SPEECH_USAGE_DIR` (`off` disables it), else `speech-usage/` beside `MISSION_RUNTIME_DB_PATH`, else `~/.local/state/mission-runtime/speech-usage` |
+| `threadvoice` | `THREADVOICE_SPEECH_USAGE_DIR`, else `~/Library/Application Support/Threadvoice/usage` |
+
+The monthly files (`speech-usage-YYYY-MM.jsonl`) in the directory are all read,
+whole, on every discovery. An id seen twice is one call.
+
+A config file with `roots` replaces the default discovery of **every** source,
+not only these two, so add one only if you list all the roots you want. In it,
+the root's `path` is the ledger directory:
 
 ```json
 { "roots": [
@@ -75,14 +85,9 @@ seen twice is one call. In `~/.config/spendwatch/config.json`:
 ] }
 ```
 
-Without `account` the account is `default`. `--agent threadvoice` or
-`--agent wieldr` without such a root says `needs a <name> root in the config`;
-with a root whose directory is missing, the source says `ledger directory not
-found`.
-
-Each valid line folds two events: a `meta` (session `<app>:<UTC day>`, project
-the app name) and an `api` call keyed by the line's `id`, so re-reads are
-idempotent.
+Without `account` the account is `default`. Asked for by name (`--agent wieldr`)
+with a missing directory, the source says `ledger directory not found`; with a
+config file that has no root for it, `needs a <name> root in the config`.
 
 ## Pricing
 

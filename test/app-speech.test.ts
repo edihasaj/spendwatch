@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Aggregator } from "../src/aggregate";
 import { renderHtml } from "../src/html";
@@ -115,6 +115,37 @@ describe("app speech sources", () => {
         expect(discover({ sinceMs: 0, agents: new Set(["wieldr"]) }).map((s) => [s.id, s.present, s.note])).toEqual([["wieldr", false, "ledger directory not found"]]);
       });
     });
+  });
+
+  test("are read from each app's default ledger directory when no config file exists", () => {
+    const { config } = world();
+    const roots = JSON.parse(readFileSync(config, "utf8")) as { agent: string; path: string }[];
+    const home = tempDir("spendwatch-app-speech-home-");
+    const saved = { HOME: process.env.HOME, cfg: process.env.SPENDWATCH_CONFIG, tv: process.env.THREADVOICE_SPEECH_USAGE_DIR,
+      wd: process.env.MISSION_RUNTIME_SPEECH_USAGE_DIR, db: process.env.MISSION_RUNTIME_DB_PATH };
+    const restore = (key: string, value: string | undefined) => { if (value === undefined) delete process.env[key]; else process.env[key] = value; };
+    try {
+      process.env.HOME = home;
+      process.env.SPENDWATCH_CONFIG = join(home, "no-config.json");
+      delete process.env.MISSION_RUNTIME_DB_PATH;
+      process.env.THREADVOICE_SPEECH_USAGE_DIR = roots.find((r) => r.agent === "threadvoice")!.path;
+      process.env.MISSION_RUNTIME_SPEECH_USAGE_DIR = roots.find((r) => r.agent === "wieldr")!.path;
+      // Only the two app sources are asked for, so this Mac's own agent archives are never scanned.
+      const found = discover({ sinceMs: 0, agents: APPS });
+      expect(found.map((s) => [s.id, s.present]).sort()).toEqual([["threadvoice", true], ["wieldr", true]]);
+      expect(found.every((s) => s.files.length > 0)).toBe(true);
+
+      // Asked for by name, a ledger that was never written or is switched off says so.
+      process.env.MISSION_RUNTIME_SPEECH_USAGE_DIR = "off";
+      process.env.THREADVOICE_SPEECH_USAGE_DIR = join(home, "never-written");
+      expect(discover({ sinceMs: 0, agents: APPS }).map((s) => [s.id, s.present, s.note]).sort()).toEqual([
+        ["threadvoice", false, "ledger directory not found"],
+        ["wieldr", false, "needs a wieldr root in the config"],
+      ]);
+    } finally {
+      restore("HOME", saved.HOME); restore("SPENDWATCH_CONFIG", saved.cfg); restore("THREADVOICE_SPEECH_USAGE_DIR", saved.tv);
+      restore("MISSION_RUNTIME_SPEECH_USAGE_DIR", saved.wd); restore("MISSION_RUNTIME_DB_PATH", saved.db);
+    }
   });
 
   test("report --json lists each as its own source with the ledger lines as its totals", () => {
