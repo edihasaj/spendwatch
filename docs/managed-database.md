@@ -113,8 +113,8 @@ threshold, delivery and state writes. Native SQLite keeps its blocking transacti
 When another managed writer holds the lock during a change, `observe` defers with no transaction,
 no mutation and no replay, and throws a typed `ManagedDatabaseError('55P03')` that the next tick
 simply tries again. The state row is unchanged by a deferral, so the next tick detects the same
-crossing. `push_account_state.updated_at_ms` now records a window's last change or first sight, not
-every poll; nothing in the repository reads it. A `55P03` at
+crossing. `push_account_state.updated_at_ms` advances when an observation writes state.
+An unchanged poll leaves it in place. A `55P03` at
 `observe` carries category `managed-writer-deferred` when the shared writer try-lock
 declines before `BEGIN`. PostgreSQL's own `55P03` from a statement lock failure
 carries category `managed-lock-contention`. Both share the fourth-consecutive-poll

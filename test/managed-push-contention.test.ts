@@ -206,6 +206,7 @@ suite("managed push writer contention", () => {
         // The steady state takes no writer lock, so these ticks never defer,
         // including a duplicate identity whose copies both match persisted state.
         const started = performance.now();
+        expect(store.observe([], 2)).toBe(0);
         expect(store.observe([first], 2)).toBe(0);
         expect(store.observe([first, account(69)], 3)).toBe(0);
         expect(performance.now() - started).toBeLessThan(2_500);
@@ -213,7 +214,13 @@ suite("managed push writer contention", () => {
         // No write happened: the row keeps the time of its last change.
         expect(db.query("SELECT updated_at_ms AS t FROM push_account_state").get()!.t).toBe(1);
         expect(db.query("SELECT count(*) AS n FROM push_threshold_events").get()!.n).toBe(0);
+        const relabeled = { ...first, email: "Work@example.com" };
+        expect(() => store.observe([relabeled], 4)).toThrow(ManagedWriterDeferredError);
         expect(competing.query(UNLOCK).rows[0]!.released).toBe(true);
+        expect(store.observe([relabeled], 5)).toBe(0);
+        expect(db.query("SELECT account_label AS label FROM push_account_state").get()!.label)
+          .toBe("Work@example.com");
+        expect(store.pendingDeliveries()).toEqual([]);
       } finally { competing.close(); store.close(); }
     });
   });
