@@ -1,6 +1,13 @@
 # Changelog
 
 ## Unreleased
+- Stop the capacity monitor's push-alert tick from taking the managed writer lock on every poll. Before, each tick
+  rewrote every weekly account's state row under that lock, so any overlapping managed writer (such as a history
+  import) made the tick fail with `capacity.observe.managed-writer-deferred` (`55P03`, SPENDWATCH-5). A tick now
+  first compares each window's label, reset identity and rounded remaining value with the stored row, with a plain
+  read; when they all match it returns with no lock and no write. Only a real change or a missing row takes the lock,
+  and it re-reads the state inside its transaction. Threshold alerts keep their exactly-once insert and a deferred
+  change is detected on the next tick. Native SQLite is unchanged. See `docs/managed-database.md`.
 - Read the `speech-usage.v1` ledgers the Threadvoice Mac app and the Wieldr
   server append about the speech calls they pay for, as two new sources read
   from each app's default ledger directory, `threadvoice` and `wieldr` (`studio:wieldr` as usual). Each monthly

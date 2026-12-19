@@ -135,6 +135,8 @@ suite("managed push writer contention", () => {
         db.exec("PRAGMA busy_timeout=200");
         competing.query("BEGIN");
         competing.query("LOCK TABLE push_account_state IN ACCESS EXCLUSIVE MODE");
+        // The read-only comparison is the first statement to touch the table, so it
+        // is the one that times out; the writer lock is never taken on this path.
         let failure: unknown;
         try { store.observe([account(69)], 1); } catch (error) { failure = error; }
         expect(failure).toBeInstanceOf(ManagedDatabaseError);
@@ -189,6 +191,107 @@ suite("managed push writer contention", () => {
         expect(db.inTransaction).toBe(false);
         expect(db.query("SELECT value FROM push_config WHERE key='nested'").get()!.value).toBe("ok");
       } finally { store.close(); }
+    });
+  });
+
+  test("unchanged polls succeed while another writer owns the lock, and write nothing", () => {
+    fixture((store, database) => {
+      const db = managedDb(store);
+      subscribe(store);
+      const competing = new PgConnection(database);
+      try {
+        const first = account(69);
+        expect(store.observe([first], 1)).toBe(0); // seeds the state row at t=1
+        expect(competing.query(TRY_LOCK).rows[0]!.acquired).toBe(true);
+        // The steady state takes no writer lock, so these ticks never defer,
+        // including a duplicate identity whose copies both match persisted state.
+        const started = performance.now();
+        expect(store.observe([first], 2)).toBe(0);
+        expect(store.observe([first, account(69)], 3)).toBe(0);
+        expect(performance.now() - started).toBeLessThan(2_500);
+        expect(db.inTransaction).toBe(false);
+        // No write happened: the row keeps the time of its last change.
+        expect(db.query("SELECT updated_at_ms AS t FROM push_account_state").get()!.t).toBe(1);
+        expect(db.query("SELECT count(*) AS n FROM push_threshold_events").get()!.n).toBe(0);
+        expect(competing.query(UNLOCK).rows[0]!.released).toBe(true);
+      } finally { competing.close(); store.close(); }
+    });
+  });
+
+  test("a real change defers under a competing writer, then delivers exactly once", () => {
+    fixture((store, database) => {
+      const db = managedDb(store);
+      subscribe(store);
+      const competing = new PgConnection(database);
+      try {
+        const first = account(69);
+        expect(store.observe([first], 1)).toBe(0);
+        expect(competing.query(TRY_LOCK).rows[0]!.acquired).toBe(true);
+        first.weekly!.usedPercent = 72; // 31% -> 28% left crosses the 30% threshold
+        // Every tick while the lock is held defers, with no partial write.
+        for (const now of [2, 3]) {
+          let deferred: unknown;
+          try { store.observe([first], now); } catch (error) { deferred = error; }
+          expect(deferred).toBeInstanceOf(ManagedWriterDeferredError);
+          expect((deferred as ManagedDatabaseError).code).toBe("55P03");
+        }
+        expect(db.query("SELECT count(*) AS n FROM push_threshold_events").get()!.n).toBe(0);
+        expect(db.query("SELECT last_left AS v FROM push_account_state").get()!.v).toBe(31);
+        expect(competing.query(UNLOCK).rows[0]!.released).toBe(true);
+        // The first tick after release records the crossing; later unchanged ticks do not repeat it.
+        expect(store.observe([first], 4)).toBe(1);
+        expect(store.observe([first], 5)).toBe(0);
+        expect(db.query("SELECT count(*) AS n FROM push_threshold_events").get()!.n).toBe(1);
+        expect(store.pendingDeliveries().map((delivery) => [delivery.threshold, delivery.remainingPercent]))
+          .toEqual([[30, 28]]);
+      } finally { competing.close(); store.close(); }
+    });
+  });
+
+  test("a changed duplicate identity is never hidden by an unchanged twin", () => {
+    fixture((store, database) => {
+      subscribe(store);
+      const competing = new PgConnection(database);
+      try {
+        expect(store.observe([account(69)], 1)).toBe(0); // persisted: 31% left
+        expect(competing.query(TRY_LOCK).rows[0]!.acquired).toBe(true);
+        let deferred: unknown;
+        try { store.observe([account(69), account(72)], 2); } catch (error) { deferred = error; }
+        expect(deferred).toBeInstanceOf(ManagedWriterDeferredError);
+        expect(competing.query(UNLOCK).rows[0]!.released).toBe(true);
+        // Sequentially the twin is a no-op and the changed copy crosses 30%, once.
+        expect(store.observe([account(69), account(72)], 3)).toBe(1);
+        expect(store.pendingDeliveries().map((delivery) => delivery.threshold)).toEqual([30]);
+      } finally { competing.close(); store.close(); }
+    });
+  });
+
+  test("a row lock on a changed write is a statement timeout, not deferral, and rolls back", () => {
+    fixture((store, database) => {
+      const db = managedDb(store);
+      subscribe(store);
+      const first = account(69);
+      expect(store.observe([first], 1)).toBe(0);
+      db.exec("PRAGMA busy_timeout=200");
+      const competing = new PgConnection(database);
+      try {
+        competing.query("BEGIN");
+        competing.query("SELECT 1 FROM push_account_state FOR UPDATE");
+        first.weekly!.usedPercent = 72;
+        let failure: unknown;
+        try { store.observe([first], 2); } catch (error) { failure = error; }
+        // The plain read is not blocked by a row lock, so the change reaches the
+        // writer path, and its UPDATE waits on the row and times out there.
+        expect(failure).toBeInstanceOf(ManagedDatabaseError);
+        expect(failure).not.toBeInstanceOf(ManagedWriterDeferredError);
+        expect((failure as ManagedDatabaseError).code).toBe("55P03");
+        expect(db.inTransaction).toBe(false);
+        competing.query("ROLLBACK");
+        // The failed transaction left no event behind, and the retry records it once.
+        expect(db.query("SELECT count(*) AS n FROM push_threshold_events").get()!.n).toBe(0);
+        expect(store.observe([first], 3)).toBe(1);
+        expect(store.pendingDeliveries().map((delivery) => delivery.threshold)).toEqual([30]);
+      } finally { competing.close(); store.close(); }
     });
   });
 });

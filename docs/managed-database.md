@@ -102,10 +102,19 @@ exact five-character SQLSTATE or fixed errno name. Error messages, file paths, e
 driver diagnostics are matched against fixed patterns and discarded, so the recurring
 `ManagedDatabaseError` is now diagnosable from its code without any of its text being sent.
 
-`observe` is where managed contention is expected. `PushStore.observe` takes the shared
-per-database advisory lock with `pg_try_advisory_lock` before `BEGIN`: when another managed
-writer holds it, it defers with no transaction, no mutation and no replay, and throws a typed
-`ManagedDatabaseError('55P03')` that the next tick simply tries again. So a `55P03` at
+`observe` is where managed contention is expected, so it takes the writer lock only when it has
+something to write. Each tick first compares every weekly window's account label, reset identity and
+rounded remaining value with its `push_account_state` row, using a plain read and no advisory lock.
+When all of them match, the tick returns with no transaction and no write. A threshold needs a
+changed value to cross, so an unchanged poll can neither lose nor repeat an alert. Any change or
+missing row makes `PushStore.observe` take the shared per-database advisory lock with
+`pg_try_advisory_lock` before `BEGIN`, re-read each row inside that transaction, and apply the
+threshold, delivery and state writes. Native SQLite keeps its blocking transaction on every tick.
+When another managed writer holds the lock during a change, `observe` defers with no transaction,
+no mutation and no replay, and throws a typed `ManagedDatabaseError('55P03')` that the next tick
+simply tries again. The state row is unchanged by a deferral, so the next tick detects the same
+crossing. `push_account_state.updated_at_ms` now records a window's last change or first sight, not
+every poll; nothing in the repository reads it. A `55P03` at
 `observe` carries category `managed-writer-deferred` when the shared writer try-lock
 declines before `BEGIN`. PostgreSQL's own `55P03` from a statement lock failure
 carries category `managed-lock-contention`. Both share the fourth-consecutive-poll
