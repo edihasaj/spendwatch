@@ -279,7 +279,7 @@ sources:
   omp      ~/.omp/agent/sessions/*/*.jsonl       (oh-my-pi, token usage ✓)
   copilot  ~/.copilot/session-store.db           (token usage ✓)
   mission  ~/Projects/mission-runtime/.mission-runtime/authority.sqlite (usage rows ✓; $MISSION_RUNTIME_DB_PATH)
-  opencode ~/.local/share/opencode/opencode.db   (self-hosted model only, from 20 December 2026 ✓)
+  opencode ~/.local/share/opencode/opencode.db   (self-hosted model only ✓)
   autoreview  an agent-usage.v1 JSONL ledger          (only from an autoreview root of a config)
   threadvoice  a speech-usage.v1 JSONL ledger dir     (only from a threadvoice root of a config)
   wieldr     a speech-usage.v1 JSONL ledger dir       (only from a wieldr root of a config)

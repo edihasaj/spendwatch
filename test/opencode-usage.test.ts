@@ -2,10 +2,10 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import type { Event } from "../src/parse";
-import { OPENCODE_COUNT_FROM_MS, readOpencode } from "../src/opencode-usage";
+import { MUSE_SERVED_FROM_MS, readOpencode } from "../src/opencode-usage";
 import { tempDir } from "./tmp";
 
-const START = OPENCODE_COUNT_FROM_MS;
+const START = Date.parse("2026-12-08T10:00:00Z");
 
 function store(): { path: string; db: Database; session: (id: string, created: number, directory?: string) => void; call: (id: string, session: string, at: number, over?: Record<string, unknown>, type?: string) => void } {
   const path = join(tempDir("opencode-"), "opencode.db");
@@ -24,7 +24,7 @@ function store(): { path: string; db: Database; session: (id: string, created: n
 }
 
 const calls = (read: ReturnType<typeof readOpencode>): Array<Extract<Event, { t: "api" }>> =>
-  read.files.flatMap((file) => file.snapshot!()!.events.filter((event): event is Extract<Event, { t: "api" }> => event.t === "api"));
+  read.files.flatMap((file) => [...file.snapshot!()!.events].filter((event): event is Extract<Event, { t: "api" }> => event.t === "api"));
 
 test("counts finished calls to the self-hosted model under the id that was recorded, and nothing else", () => {
   const s = store();
@@ -41,14 +41,28 @@ test("counts finished calls to the self-hosted model under the id that was recor
   expect(JSON.stringify(read.files[0]!.snapshot!())).not.toContain("private answer");
 });
 
-test("leaves days that were already reported unchanged, however far back the report reaches", () => {
+test("reads only the calls inside the report's window", () => {
   const s = store();
-  s.session("ses_old", START - 10_000);
-  s.call("before", "ses_old", START - 1);
-  expect(readOpencode(s.path, 0).files).toEqual([]);
-  s.call("after", "ses_old", START);
-  expect(calls(readOpencode(s.path, 0)).map((event) => event.requestId)).toEqual(["after"]);
-  expect(readOpencode(s.path, START + 1).files).toEqual([]);
+  s.session("ses_a", START);
+  s.call("before", "ses_a", START + 1);
+  s.call("after", "ses_a", START + 10);
+  expect(calls(readOpencode(s.path, 0)).map((event) => event.requestId)).toEqual(["before", "after"]);
+  expect(calls(readOpencode(s.path, START + 5)).map((event) => event.requestId)).toEqual(["after"]);
+  expect(readOpencode(s.path, START + 11).files).toEqual([]);
+});
+
+test("names a call after the model that answered while clients still used the earlier id", () => {
+  const s = store(), old = { model: { id: "qwen3.8-flash-next", providerID: "qwen-local" } };
+  s.session("ses_open", MUSE_SERVED_FROM_MS - 100);
+  s.call("on_qwen", "ses_open", MUSE_SERVED_FROM_MS - 1, old);
+  s.call("on_muse", "ses_open", MUSE_SERVED_FROM_MS, old);
+  // A later return to Qwen keeps its own name.
+  const later = Date.parse("2027-01-10T00:00:00Z");
+  s.session("ses_later", later);
+  s.call("back_on_qwen", "ses_later", later + 1, old);
+  expect(Object.fromEntries(calls(readOpencode(s.path, 0)).map((event) => [event.requestId, event.model]))).toEqual({
+    on_qwen: "qwen3.8-flash-next", on_muse: "muse-glimmer-1.5", back_on_qwen: "qwen3.8-flash-next",
+  });
 });
 
 test("does not count a fork's copied calls twice", () => {

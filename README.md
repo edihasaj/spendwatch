@@ -613,7 +613,7 @@ service account across machines. Filter with `--account <substr>`.
 | Grok CLI    | `~/.grok/sessions/**/updates.jsonl` | ✓ |
 | Copilot CLI | `~/.copilot/session-store.db` | ✓ per-request token usage and reported AI-credit value |
 | Mission Runtime | `~/Projects/mission-runtime/.mission-runtime/authority.sqlite` (or `$MISSION_RUNTIME_DB_PATH`) | ✓ per attempt and model, from its own usage records |
-| opencode | `~/.local/share/opencode/opencode.db` (or under `$XDG_DATA_HOME`, or an `opencode` config root) | ✓ per call to the self-hosted model, from 20 December 2026 |
+| opencode | `~/.local/share/opencode/opencode.db` (or under `$XDG_DATA_HOME`, or an `opencode` config root) | ✓ per call to the self-hosted model |
 | AutoReview | a job-ledger JSONL named by an `autoreview` config root | ✓ per attempt and model, from its own usage records |
 | Threadvoice | monthly `speech-usage-*.jsonl` ledgers in `~/Library/Application Support/Threadvoice/usage` (or a `threadvoice` config root) | ✓ per call, priced from a dated speech price table |
 | Wieldr | monthly `speech-usage-*.jsonl` ledgers in `~/.local/state/mission-runtime/speech-usage` (or a `wieldr` config root) | ✓ per call, priced from a dated speech price table |
@@ -638,8 +638,7 @@ the record format, the `geminiHome` key and the account naming.
 opencode runs the self-hosted model for T3 Code and routed. Spendwatch reads its
 SQLite store in read-only mode and takes only token counts, times, the model id
 and the folder of each call, never text. Calls that opencode makes to paid
-providers are not counted. Calls before 20 December 2026, 10:00 UTC are left out
-too, so reports for earlier days keep the totals they had.
+providers are not counted.
 
 Mission Runtime and AutoReview leave no transcripts, so Spendwatch reads the
 `agent-usage.v1` records they write about their own usage. Mission Runtime is
