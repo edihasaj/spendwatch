@@ -1,4 +1,4 @@
-import { Database } from "./database";
+import { coordinatorTransaction, Database, isManagedDatabase } from "./database";
 import { mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -224,13 +224,20 @@ function parseSnapshot(text: string | null | undefined): PollSnapshot | undefine
   try { return JSON.parse(text) as PollSnapshot; } catch { return undefined; }
 }
 
+/** How long an accepted reading may wait for the managed archive's writer before its history row is skipped. */
+const MANAGED_HISTORY_LOCK_MS = 2_000;
+
 export class CapacityPollStore {
   readonly db: Database;
 
   constructor(path: string) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = new Database(path, { create: true });
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=10000;
+    // Coordinator writes have their own managed lock, so this budget is only spent by the capacity
+    // history row recorded after an accepted reading. The client gives up after ten seconds and the
+    // managed driver blocks the server while it waits, so that optional row may not wait as long.
+    const lockBudgetMs = isManagedDatabase(path) ? MANAGED_HISTORY_LOCK_MS : 10_000;
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=${lockBudgetMs};
       CREATE TABLE IF NOT EXISTS capacity_poll (
         account_key TEXT PRIMARY KEY, next_at INTEGER NOT NULL,
         lease TEXT NOT NULL, failures INTEGER NOT NULL DEFAULT 0, snapshot TEXT
@@ -239,7 +246,7 @@ export class CapacityPollStore {
 
   claim(provider: PollProvider, account: string, now = Date.now()): PollClaim {
     const key = pollKey(provider, account);
-    return this.db.transaction(() => {
+    return coordinatorTransaction(this.db, () => {
       const row = this.db.query<PollRow, [string]>("SELECT * FROM capacity_poll WHERE account_key=?").get(key);
       const snapshot = row?.snapshot ? JSON.parse(row.snapshot) as PollSnapshot : undefined;
       if (row && row.next_at > now) return { nextAt: row.next_at, snapshot };
@@ -249,7 +256,7 @@ export class CapacityPollStore {
         ON CONFLICT(account_key) DO UPDATE SET next_at=excluded.next_at,lease=excluded.lease`)
         .run(key, nextAt, lease);
       return { lease, nextAt, snapshot };
-    }).immediate();
+    });
   }
 
   cached(provider: PollProvider, account: string): PollSnapshot | undefined {
@@ -265,7 +272,7 @@ export class CapacityPollStore {
   cacheSnapshot(provider: PollProvider, account: string, value: unknown): void {
     const key = pollKey(provider, account);
     const fresh = sanitizePollSnapshot(value, key);
-    this.db.transaction(() => {
+    coordinatorTransaction(this.db, () => {
       const row = this.db.query<PollRow, [string]>("SELECT * FROM capacity_poll WHERE account_key=?").get(key);
       const previous = parseSnapshot(row?.snapshot);
       // A stale shared snapshot must not replace a newer reading this machine made itself.
@@ -274,14 +281,14 @@ export class CapacityPollStore {
       this.db.query(`INSERT INTO capacity_poll(account_key,next_at,lease,failures,snapshot) VALUES(?,?, '',0,?)
         ON CONFLICT(account_key) DO UPDATE SET snapshot=excluded.snapshot`)
         .run(key, 0, JSON.stringify(snapshot));
-    }).immediate();
+    });
   }
 
   complete(provider: PollProvider, account: string, lease: string,
     result: { snapshot?: unknown; status?: number; retryAfterMs?: number }, now = Date.now()): boolean {
     const key = pollKey(provider, account);
     const fresh = result.snapshot === undefined ? undefined : sanitizePollSnapshot(result.snapshot, key);
-    return this.db.transaction(() => {
+    return coordinatorTransaction(this.db, () => {
       const row = this.db.query<PollRow, [string]>("SELECT * FROM capacity_poll WHERE account_key=?").get(key);
       if (!row || row.lease !== lease) return false;
       const snapshot = fresh ? carrySnapshot(parseSnapshot(row.snapshot), fresh) : undefined;
@@ -295,7 +302,7 @@ export class CapacityPollStore {
         .run(Math.max(row.next_at, now + backoff, now + retry), failures,
           snapshot ? JSON.stringify(snapshot) : row.snapshot, key);
       return true;
-    }).immediate();
+    });
   }
 
   // Created on first use, never in the constructor: only a collector reads

@@ -4,7 +4,7 @@
 //
 // Table `antigravity_signin` is created on first use, by the first writer that opens the database, as `capacity_poll` is.
 // It has no earlier shape to migrate: it was never deployed without the device column.
-import type { Database } from "./database";
+import { coordinatorTransaction, type Database } from "./database";
 import { CapacityPollStore, isCapacityValidationError, ReconnectingPollStore } from "./capacity-poll";
 import {
   SIGN_IN_STATE_MAX_AGE_MS,
@@ -31,7 +31,7 @@ export function recordSignInState(db: Database, value: unknown, now = Date.now()
   const report = sanitizeSignInState(value, now);
   const checkedMs = Date.parse(report.checkedAt);
   ensureTable(db);
-  db.transaction(() => {
+  coordinatorTransaction(db, () => {
     const row = db.query<{ checked_ms: number }, [string, string, string]>(
       "SELECT checked_ms FROM antigravity_signin WHERE provider=? AND device=? AND profile=?",
     ).get(report.provider, report.device, report.profile);
@@ -43,7 +43,7 @@ export function recordSignInState(db: Database, value: unknown, now = Date.now()
         state=excluded.state, checked_at=excluded.checked_at, checked_ms=excluded.checked_ms`)
       .run(report.provider, report.device, report.profile, report.account, report.signedInAs ?? null, report.state,
         report.checkedAt, checkedMs);
-  }).immediate();
+  });
   return report;
 }
 

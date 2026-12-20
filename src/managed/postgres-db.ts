@@ -32,10 +32,14 @@ LEFT JOIN information_schema.key_column_usage k
  AND k.constraint_name IN (SELECT constraint_name FROM information_schema.table_constraints
  WHERE table_schema=current_schema() AND table_name=$1 AND constraint_type='PRIMARY KEY')
 WHERE c.table_schema=current_schema() AND c.table_name=$1 ORDER BY c.ordinal_position`;
-const ADVISORY_KEY = "hashtextextended(current_database(),193764)";
-const WRITER_LOCK = "SELECT pg_advisory_lock(" + ADVISORY_KEY + ")";
-const WRITER_TRY_LOCK = "SELECT pg_try_advisory_lock(" + ADVISORY_KEY + ") AS acquired";
-const WRITER_UNLOCK = "SELECT pg_advisory_unlock(" + ADVISORY_KEY + ")";
+/** Serializes every writer of the archive: reports, months, capacity history and alerts. */
+const WRITER_KEY = "hashtextextended(current_database(),193764)";
+/**
+ * Serializes the quota coordinator's own tables, which no archive writer touches. One archive
+ * write can hold its lock for minutes, and a quota poll that shared it was refused with 55P03.
+ */
+const COORDINATOR_KEY = "hashtextextended(current_database(),193765)";
+type LockKey = typeof WRITER_KEY | typeof COORDINATOR_KEY;
 
 function compatible(value: unknown, safeIntegers: boolean): unknown {
   if (typeof value === "bigint") return safeIntegers ? value : Number(value);
@@ -57,7 +61,7 @@ export class ManagedPostgresDatabase {
   private readonly catalog = new Map<string, Record<string, unknown>[]>();
   private sampleOrigin?: { table: number; column: number } | null;
   private depth = 0;
-  private ownsWriterLock = false;
+  private heldLock?: LockKey;
   private lastRowid = 0n;
   private lockTimeout = 10_000;
   readonly readonly: boolean;
@@ -231,7 +235,7 @@ export class ManagedPostgresDatabase {
    * transaction, no mutation, and no unlock is attempted because this
    * connection never acquired the lock.
    */
-  private beginWriter(blocking: boolean): boolean {
+  private beginWriter(blocking: boolean, key: LockKey = WRITER_KEY): boolean {
     if (this.depth) {
       this.connection.query("SAVEPOINT spendwatch_nested_" + this.depth);
       this.depth++;
@@ -241,14 +245,14 @@ export class ManagedPostgresDatabase {
     // writer's commit. Taking an xact lock inside BEGIN could freeze an older snapshot.
     if (!this.readonly) {
       if (blocking) {
-        this.connection.query(WRITER_LOCK);
-        this.ownsWriterLock = true;
+        this.connection.query("SELECT pg_advisory_lock(" + key + ")");
+        this.heldLock = key;
       } else {
         // libpq decodes the bool natively (type 16), so `false` below is the
         // server's own answer that another writer holds the lock.
-        const row = this.connection.query(WRITER_TRY_LOCK).rows[0]!;
-        this.ownsWriterLock = row.acquired === true;
-        if (!this.ownsWriterLock) return false;
+        const row = this.connection.query("SELECT pg_try_advisory_lock(" + key + ") AS acquired").rows[0]!;
+        if (row.acquired !== true) return false;
+        this.heldLock = key;
       }
     }
     try {
@@ -258,9 +262,10 @@ export class ManagedPostgresDatabase {
     } catch (error) { this.unlock(); throw error; }
   }
   private unlock(): void {
-    if (!this.ownsWriterLock) return;
-    this.ownsWriterLock = false;
-    this.connection.query(WRITER_UNLOCK);
+    if (!this.heldLock) return;
+    const key = this.heldLock;
+    this.heldLock = undefined;
+    this.connection.query("SELECT pg_advisory_unlock(" + key + ")");
   }
   commit(): void {
     if (!this.depth) throw new Error("No managed transaction is active");
@@ -316,7 +321,17 @@ export class ManagedPostgresDatabase {
     this.runInTransaction(callback, []);
     return true;
   }
-  close(): void { this.connection.close(); this.depth = 0; this.ownsWriterLock = false; }
+  /**
+   * A transaction under the coordinator's lock instead of the archive writer's. Only for the
+   * quota coordinator's own tables (`capacity_poll`, `antigravity_signin`): the two locks do not
+   * exclude each other, so nothing inside may read or write a table an archive writer changes.
+   */
+  coordinatorTransaction<T>(callback: () => T): T {
+    if (this.depth) throw new Error("A coordinator transaction cannot start inside another transaction");
+    this.beginWriter(true, COORDINATOR_KEY);
+    return this.runInTransaction(callback, []);
+  }
+  close(): void { this.connection.close(); this.depth = 0; this.heldLock = undefined; }
 }
 
 export class ManagedStatement<T> {

@@ -69,3 +69,9 @@ export const Database: typeof NativeDatabase = new Proxy(NativeDatabase, {
   },
 });
 export type Database = NativeDatabase;
+
+/** Runs a write to the quota coordinator's own tables, which must not wait for the managed archive's writers. */
+export function coordinatorTransaction<T>(db: Database, callback: () => T): T {
+  return db instanceof ManagedPostgresDatabase
+    ? db.coordinatorTransaction(callback) : db.transaction(callback).immediate() as T;
+}

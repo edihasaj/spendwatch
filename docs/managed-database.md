@@ -306,6 +306,19 @@ A file that fits in one chunk still commits or rolls back as a unit.
 `test/managed-capacity-poll-contention.test.ts` runs a real history import beside
 a poll with a 500 ms lock budget, and it fails if a poll is rejected.
 
+The quota coordinator's own tables, `capacity_poll` and `antigravity_signin`, have
+a lock of their own since 20 December 2026. No archive writer touches them, yet
+they shared the archive's writer lock, so each upload that held it refused quota
+polls until that upload was split into chunks. `report --sqlite` still writes all
+months of an upload in one transaction, which can take minutes. Coordinator writes
+now go through `coordinatorTransaction` (`src/database.ts`) and only wait for each
+other. The two locks do not exclude each other, so such a transaction must not
+touch an archive table. The capacity history row that follows an accepted reading
+is an archive write: it waits at most two seconds for the writer lock and is
+skipped after that, because the managed driver blocks the server while it waits.
+The other descriptions of polls waiting for the writer lock in this document
+concern that history row.
+
 When normalized source-health records identify current devices, the dashboard
 shows sign-in requirements only for those devices. Historical account and
 window data remain intact. Standalone inputs without valid source-health
