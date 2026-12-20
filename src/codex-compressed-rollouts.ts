@@ -63,8 +63,14 @@ let maintainedRoot: string | undefined;
 let writeWindowStart = 0;
 let writeWindowBytes = 0;
 
+/**
+ * A compressed rollout that cannot be read. `scope: "file"` (the default) means this one archive is
+ * unreadable, truncated, malformed or refused as a link: the export skips it, counts it and goes on.
+ * `scope: "environment"` means the decoder, the cache or its limits are at fault, which affects every
+ * archive, so it still aborts the export and is never silently counted as skipped files.
+ */
 export class CodexCompressedRolloutError extends Error {
-  constructor(message: string, readonly path: string) {
+  constructor(message: string, readonly path: string, readonly scope: "file" | "environment" = "file") {
     super(message);
     this.name = "CodexCompressedRolloutError";
   }
@@ -146,7 +152,7 @@ function privateDirectory(path: string): string {
   const stats = lstatSync(path);
   const uid = process.getuid?.();
   if (!stats.isDirectory() || (uid !== undefined && stats.uid !== uid)) {
-    throw new CodexCompressedRolloutError("Decoded Codex archive cache is not a private directory.", path);
+    throw new CodexCompressedRolloutError("Decoded Codex archive cache is not a private directory.", path, "environment");
   }
   if ((stats.mode & 0o077) !== 0) chmodSync(path, 0o700);
   return path;
@@ -317,6 +323,11 @@ function createSnapshot(source: string, identity: SourceIdentity, remainingBytes
     const decoded = spawnSync(process.env.SPENDWATCH_ZSTD_BIN || "zstd", ["-d", "-c", "-M128M"], {
       stdio: [fd, "pipe", "pipe"], timeout: DECODE_TIMEOUT_MS, maxBuffer: Math.min(MAX_DECODED_BYTES, remainingBytes),
     });
+    // A decoder that cannot be started at all is a setup fault that affects every archive, not this one.
+    const missing = decoded.error && ["ENOENT", "EACCES"].includes((decoded.error as NodeJS.ErrnoException).code ?? "");
+    if (missing) {
+      throw new CodexCompressedRolloutError("Could not run zstd to decode compressed Codex rollouts.", source, "environment");
+    }
     if (decoded.error || decoded.signal || decoded.status !== 0 || !Buffer.isBuffer(decoded.stdout)) {
       throw new CodexCompressedRolloutError("Could not decode compressed Codex rollout with zstd.", source);
     }
@@ -325,7 +336,7 @@ function createSnapshot(source: string, identity: SourceIdentity, remainingBytes
     }
     validateJsonl(decoded.stdout, source);
     if (snapshots.size >= MAX_SNAPSHOTS || totalSnapshotBytes + decoded.stdout.byteLength > MAX_SNAPSHOT_BYTES) {
-      throw new CodexCompressedRolloutError("Compressed Codex rollout snapshot cache reached its safe limit.", source);
+      throw new CodexCompressedRolloutError("Compressed Codex rollout snapshot cache reached its safe limit.", source, "environment");
     }
     mkdirSync(staging, { mode: 0o700 });
     const name = basename(source, ".zst");
@@ -382,7 +393,7 @@ export function codexRolloutSnapshot(path: string): string {
     totalSnapshotBytes -= existing.identity.size;
   }
   if (snapshots.size >= MAX_SNAPSHOTS || totalSnapshotBytes >= MAX_SNAPSHOT_BYTES) {
-    throw new CodexCompressedRolloutError("Compressed Codex rollout snapshot cache reached its safe limit.", path);
+    throw new CodexCompressedRolloutError("Compressed Codex rollout snapshot cache reached its safe limit.", path, "environment");
   }
   const snapshot = createSnapshot(path, identity, MAX_SNAPSHOT_BYTES - totalSnapshotBytes);
   snapshots.set(key, snapshot);

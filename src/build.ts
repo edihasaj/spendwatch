@@ -1,10 +1,12 @@
 // Reads the discovered sources into reports: the pass `report` and `watch` share, apart from the CLI.
+import { basename } from "node:path";
 import { Aggregator, type Report } from "./aggregate";
 import { MonthlyAggregator } from "./monthly";
 import { rollingDays, type Period } from "./periods";
 import { primaryPeriod } from "./report-window";
 import { IncrementalReader, type Absent } from "./scan";
-import { discover, pollOrder, type SourceFile, type SourceStatus } from "./sources";
+import { discover, pollOrder, type SkippedFile, type SourceFile, type SourceStatus } from "./sources";
+import { jobFailureLine } from "./job-log";
 
 /** The part of the command line that decides what is read and what is kept. */
 export interface BuildOptions {
@@ -38,6 +40,24 @@ export interface Built {
   /** Reads the rollouts a filter leaves out, for their gateway claims only; it reports nothing. */
   claims: IncrementalReader;
   periods: Period[];
+  /** Files skipped during this read (unreadable, truncated or malformed); see SourceStatus.skipped. */
+  skipped: SkippedFile[];
+}
+
+/**
+ * Records a rollout that could not be read and logs it once: watch mode reads the same file on
+ * every poll, and a file that stays broken should not repeat its line each time.
+ */
+function reportSkipped(built: Built, file: SourceFile, error: unknown): void {
+  // Only a rollout is one file among thousands. Any other source (a ledger, a database) holds all its
+  // calls in one place, so reading on without it would report a wrong total as if it were complete.
+  if (!basename(file.path).startsWith("rollout-")) throw error;
+  const reason = error instanceof Error ? error.message : String(error);
+  if (built.skipped.some((s) => s.path === file.path && s.reason === reason)) return;
+  built.skipped.push({ path: file.path, reason });
+  console.error(jobFailureLine({
+    provider: file.source, account: file.account, step: `read rollout file ${basename(file.path)}`, error,
+  }));
 }
 
 /**
@@ -87,6 +107,7 @@ export function build(a: BuildOptions, periods: Period[], { watching = false }: 
   const readers = new Map<string, Slot>();
   for (const st of statuses) readers.set(st.id, newSlot(st, periods));
   const claims = new IncrementalReader(new Aggregator());
+  const built: Built = { statuses, readers, claims, periods, skipped: [] };
   // Rollouts are read first: a gateway row can only be dropped or backfilled
   // after the transcript it duplicates has already claimed it.
   for (const st of pollOrder(statuses)) {
@@ -95,11 +116,20 @@ export function build(a: BuildOptions, periods: Period[], { watching = false }: 
       const target = readerFor(st, f, a);
       const reader = target === "report" ? slot.reader : target === "claims" ? claims : undefined;
       if (!reader) continue;
-      reader.poll(f);
-      reader.flush(f, !watching);
+      try {
+        reader.poll(f);
+        reader.flush(f, !watching);
+      } catch (error) {
+        // A malformed file (e.g. a truncated rollout that still passes
+        // discovery) must not abort the export. Valid lines already folded
+        // stay folded; the file is reported and the rest continues. The
+        // archive fuller-read rule refuses a lower observed_calls, so this
+        // partial read never lowers stored totals.
+        reportSkipped(built, f, error);
+      }
     }
   }
-  return { statuses, readers, claims, periods };
+  return built;
 }
 
 /**
@@ -156,7 +186,9 @@ export function pollWatched(built: Built, statuses: SourceStatus[], a: BuildOpti
     if (!slot) continue;
     for (const f of st.files) {
       const reader = readerOf(st, slot, f);
-      if (reader) changed += reader.poll(f);
+      if (!reader) continue;
+      try { changed += reader.poll(f); }
+      catch (error) { reportSkipped(built, f, error); }
     }
   }
   return changed;

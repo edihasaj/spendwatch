@@ -308,18 +308,18 @@ describe("compressed Codex archives", () => {
     expect(() => discoverCodex(home, [live, archive])).toThrow("divergent complete copies");
   });
 
-  test("rejects malformed and truncated compressed streams before reporting", () => {
+  test("skips malformed and truncated compressed streams, and counts each one", () => {
     const home = tempDir("spendwatch-zstd-");
     const archive = join(home, ".codex-personal", "archived_sessions");
     mkdirSync(archive, { recursive: true });
     const path = join(archive, `${rollout}.zst`);
 
     compressed(path, "{bad json}\n");
-    expect(() => discoverCodex(home, [archive])).toThrow(CodexCompressedRolloutError);
+    expect(discoverCodex(home, [archive]).skipped?.map((s) => s.path)).toEqual([path]);
     compressed(path, JSON.stringify({ valid: true }));
-    expect(() => discoverCodex(home, [archive])).toThrow(CodexCompressedRolloutError);
+    expect(discoverCodex(home, [archive]).skipped?.map((s) => s.path)).toEqual([path]);
     writeFileSync(path, Buffer.from("not a zstd stream"));
-    expect(() => discoverCodex(home, [archive])).toThrow(CodexCompressedRolloutError);
+    expect(discoverCodex(home, [archive]).skipped?.map((s) => s.path)).toEqual([path]);
   });
 
   test("fails visibly when the decoder is unavailable", () => {
@@ -388,12 +388,15 @@ describe("compressed Codex archives", () => {
     expect(() => discoverCodex(home, [archive])).toThrow("symlinked Codex archive directory");
   });
 
-  test("refuses a dangling compressed rollout link before the mtime filter", () => {
+  test("refuses a dangling compressed rollout link before the mtime filter, and skips it", () => {
     const home = tempDir("spendwatch-zstd-");
     const archive = join(home, ".codex-personal", "archived_sessions");
     mkdirSync(archive, { recursive: true });
-    symlinkSync(join(home, "missing.jsonl.zst"), join(archive, `${rollout}.zst`));
-    expect(() => discoverCodex(home, [archive])).toThrow(CodexCompressedRolloutError);
+    const link = join(archive, `${rollout}.zst`);
+    symlinkSync(join(home, "missing.jsonl.zst"), link);
+    const status = discoverCodex(home, [archive]);
+    expect(status.skipped?.map((s) => s.path)).toEqual([link]);
+    expect(status.files).toEqual([]);
   });
 });
 

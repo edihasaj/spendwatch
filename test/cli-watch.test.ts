@@ -48,12 +48,19 @@ test("watch's first screen leaves a routed call waiting for its ledger row, and 
     expect(firstScreen).toContain("1 API calls");
     expect(secondScreen).toContain("Copilot");
     expect(secondScreen).toContain("2 API calls");
-    await Bun.sleep(400);
+    await until(() => screens() >= 2);
     expect(output).not.toContain("not in this Mac's ledger");
-    // Nothing changes from here on, so watch leaves the screen alone instead of repainting it on every tick.
-    const settled = screens();
-    await Bun.sleep(600);
-    expect(screens()).toBe(settled);
+    // Nothing changes from here on, so watch leaves the screen alone instead
+    // of repainting it on every tick. Wait until the screen count has been
+    // stable for several poll intervals (anchored to the last observed
+    // screen), rather than asserting after a fixed sleep that load can outrun.
+    let last = screens(); let stableSince = Date.now();
+    for (const deadline = Date.now() + 10_000; Date.now() < deadline;) {
+      await Bun.sleep(25);
+      if (screens() !== last) { last = screens(); stableSince = Date.now(); }
+      else if (Date.now() - stableSince >= 500) break;
+    }
+    expect(screens()).toBe(last);
   } finally {
     child.kill();
     await child.exited;

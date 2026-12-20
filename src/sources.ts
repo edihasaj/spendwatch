@@ -19,7 +19,8 @@ import { collectAntigravity, defaultAntigravityHomes } from "./antigravity-usage
 import { newPiCtx, parsePiLine } from "./pi";
 import { humanProject } from "./projects";
 import { walkCodexJsonl } from "./scan";
-import { assertSafeCodexCompressedRollout, codexRolloutSnapshot } from "./codex-compressed-rollouts";
+import { assertSafeCodexCompressedRollout, codexRolloutSnapshot, CodexCompressedRolloutError } from "./codex-compressed-rollouts";
+import { jobFailureLine } from "./job-log";
 import { collectCopilot, defaultCopilotRoots } from "./copilot";
 import { defaultMissionRoots, readMission } from "./mission";
 import { defaultOpencodeRoots, readOpencode } from "./opencode-usage";
@@ -86,10 +87,14 @@ export interface SourceFile {
   snapshot?: () => { version: string; events: Iterable<Event> } | undefined;
 }
 
+export interface SkippedFile { path: string; reason: string }
+
 export interface SourceStatus {
   id: string;
   present: boolean; // logs directory exists
   parseable: boolean; // we can read token usage from it
+  /** Files skipped because they were unreadable, truncated or malformed; the rest still exports. */
+  skipped?: SkippedFile[];
   /** Why a source reported nothing; shown only when it did not. */
   note?: string;
   /** How some of a source's calls were counted; shown whatever the source reported. Known once its files are read. */
@@ -391,20 +396,34 @@ function collectClaude(dir: string, account: string, sinceMs: number, project?: 
   return files;
 }
 
-function collectCodex(dir: string, account: string, sinceMs: number, gateway?: GatewayLedger, localQwenOnly = false, codexAttributor?: CodexAccountAttributor): SourceFile[] {
+function collectCodex(dir: string, account: string, sinceMs: number, gateway?: GatewayLedger, localQwenOnly = false, codexAttributor?: CodexAccountAttributor, skipped: SkippedFile[] = []): SourceFile[] {
   const files: SourceFile[] = [];
   if (!existsSync(dir)) return files;
   const fallback = account ? { account, basis: "configured-route" as const } :
     (localQwenOnly || isLocalQwenWorkerRoot(dir) ? { account: "Local Qwen", basis: "profile" as const } : codexAccount(dir));
   for (const sourcePath of walkCodexJsonl(dir)) {
     if (!sourcePath.includes("rollout-")) continue;
-    // A dangling or retargeted compressed link must not disappear through an
-    // mtime check before the adapter can reject it.
-    assertSafeCodexCompressedRollout(sourcePath);
-    // Filter the native archive before decoding. A temp snapshot must never
-    // make an old source file look current.
-    if (!mtimeOk(sourcePath, sinceMs)) continue;
-    const path = codexRolloutSnapshot(sourcePath);
+    let path: string;
+    try {
+      // A dangling or retargeted compressed link must not disappear through an
+      // mtime check before the adapter can reject it.
+      assertSafeCodexCompressedRollout(sourcePath);
+      // Filter the native archive before decoding. A temp snapshot must never
+      // make an old source file look current.
+      if (!mtimeOk(sourcePath, sinceMs)) continue;
+      path = codexRolloutSnapshot(sourcePath);
+    } catch (error) {
+      // The decoder, the cache and its limits affect every archive: those still abort.
+      if (error instanceof CodexCompressedRolloutError && error.scope === "environment") throw error;
+      // One unreadable, truncated or malformed rollout must not abort the
+      // whole export: skip it, count it, log it, and keep the rest. Skipping
+      // only drops this file's calls, and the archive's fuller-read rule
+      // (spend-report-archive.ts) refuses a month whose observed_calls fell, so
+      // the stored totals are never lowered (see docs/codex-compressed-rollouts.md).
+      skipped.push({ path: sourcePath, reason: error instanceof Error ? error.message : String(error) });
+      console.error(jobFailureLine({ provider: "codex", step: `read rollout file ${basename(sourcePath)}`, error }));
+      continue;
+    }
     const ctx = newCodexCtx(gateway);
     let renewed = false;
     // A rollout keeps its identity when Codex moves it into archived_sessions, so a watching reader carries on
@@ -537,6 +556,7 @@ export function discover(opts: { sinceMs: number; project?: string; agents?: Set
       const freeDifference = Number(isFreeCodexHome(a.path)) - Number(isFreeCodexHome(b.path));
       return freeDifference || Number(isPlayground(a)) - Number(isPlayground(b));
     });
+    const skipped: SkippedFile[] = [];
     const legacy = prepareLegacyForks(ordered.flatMap((r, priority) => collectCodex(
       r.path,
       r.account ?? "",
@@ -544,13 +564,14 @@ export function discover(opts: { sinceMs: number; project?: string; agents?: Set
       gateway,
       isFreeCodexHome(r.path) || isLocalQwenWorkerRoot(r.path),
       codexAttributor,
+      skipped,
     ).map((file) => ({ path: file.path, priority, value: file }))));
     const files = selectCodexRolloutCopies(legacy.copies, { semanticDominance: codexSemanticDominance, tolerateDivergent: opts.tolerateDivergentCopies });
     const routerRows = claimOnly ? [] : gateway?.files("openrouter") ?? [];
     const forkNote = legacy.summary.unlinked
       ? `${legacy.summary.unlinked} older subagent rollouts have no readable parent rollout, so copied parent turns in them may be counted twice`
       : undefined;
-    const codex: SourceStatus = { id: "codex", present: codexRoots.some((r) => existsSync(r.path)) || routerRows.length > 0, parseable: true, ledger, ...(claimOnly ? { claimOnly } : {}), files: [...files, ...routerRows],
+    const codex: SourceStatus = { id: "codex", present: codexRoots.some((r) => existsSync(r.path)) || routerRows.length > 0, parseable: true, ledger, ...(claimOnly ? { claimOnly } : {}), ...(skipped.length ? { skipped } : {}), files: [...files, ...routerRows],
       ...(forkNote ? { warning: forkNote } : {}),
       ...(gateway ? { carry: (kept: CodexCtx) => carryLedger(kept, gateway) } : {}) };
     // Asked after the rollouts have been read, because only the parser knows what a rollout recorded.

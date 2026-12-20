@@ -216,7 +216,8 @@ test("CLI reports an unavailable shared coordinator without attempting a provide
   ]);
   expect(exit).toBe(0);
   expect(JSON.parse(stdout)).toEqual([]);
-  expect(stderr).toBe(
-    "codex capacity unavailable for coordinator@example.com: capacity coordinator unavailable\n",
+  // Every quota-read line starts with its ISO 8601 time; the wording after it is what scripts match.
+  expect(stderr).toMatch(
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z codex capacity unavailable for coordinator@example\.com: capacity coordinator unavailable\n$/,
   );
 });

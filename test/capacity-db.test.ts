@@ -9,7 +9,7 @@ import { attachSessionEquivalentForecasts } from "../src/session-equivalents";
 import { tempDir } from "./tmp";
 
 describe("capacity history", () => {
-  test("keeps importing recorded Copilot and Grok capacity history", () => {
+  test("keeps importing recorded Copilot and Grok capacity history", async () => {
     const dir = tempDir("spendwatch-retired-history-");
     const db = join(dir, "capacity.db");
     const input = join(dir, "history.jsonl");
@@ -19,7 +19,7 @@ describe("capacity history", () => {
       windows: [{ kind: "weekly", usedPercent: 12, windowMinutes: 10_080 }],
     });
     writeFileSync(input, `${sample("copilot")}\n${sample("grok")}\n`);
-    expect(importCapacityHistory(db, [input]).accepted).toBe(2);
+    expect((await importCapacityHistory(db, [input])).accepted).toBe(2);
     const accounts = loadCapacityHistory(db).series.map((series) => series.account);
     expect(accounts).toContain("copilot@example.com");
     expect(accounts).toContain("grok@example.com");
@@ -68,7 +68,7 @@ describe("capacity history", () => {
     expect(history.sampleCount).toBe(12);
   });
 
-  test("stores live and imported samples idempotently", () => {
+  test("stores live and imported samples idempotently", async () => {
     const dir = tempDir("spendwatch-capacity-");
     const db = join(dir, "history.db");
     const input = join(dir, "history.jsonl");
@@ -94,9 +94,9 @@ describe("capacity history", () => {
       }),
       "not-json",
     ].join("\n"));
-    const firstImport = importCapacityHistory(db, [input]);
+    const firstImport = await importCapacityHistory(db, [input]);
     expect(firstImport).toEqual({ inserted: 2, accepted: 1 });
-    expect(importCapacityHistory(db, [input]).inserted).toBe(0);
+    expect((await importCapacityHistory(db, [input])).inserted).toBe(0);
 
     const history = loadCapacityHistory(db, Date.parse("2026-08-10T00:00:00Z"));
     expect(history.sampleCount).toBe(5);
@@ -117,7 +117,7 @@ describe("capacity history", () => {
     expect(html).toContain('href="capacity.html">Capacity</a>');
   });
 
-  test("imports bounded batches in source order and retains distinct same-time windows", () => {
+  test("imports bounded batches in source order and retains distinct same-time windows", async () => {
     const dir = tempDir("spendwatch-capacity-batch-");
     const db = join(dir, "history.db");
     const input = join(dir, "history.jsonl");
@@ -145,9 +145,8 @@ describe("capacity history", () => {
     ];
     writeFileSync(input, records.map((record) => JSON.stringify(record)).join("\n"));
 
-    expect(importCapacityHistory(db, [input])).toEqual({ inserted: 302, accepted: 302 });
-    expect(importCapacityHistory(db, [input])).toEqual({ inserted: 0, accepted: 302 });
-
+    expect(await importCapacityHistory(db, [input])).toEqual({ inserted: 302, accepted: 302 });
+    expect(await importCapacityHistory(db, [input])).toEqual({ inserted: 0, accepted: 302 });
     const native = new Database(db, { readonly: true });
     try {
       expect(native.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM capacity_history").get()?.count).toBe(302);
@@ -163,11 +162,11 @@ describe("capacity history", () => {
     }
   });
 
-  test("rolls back batches already inserted from a rejected later history row", () => {
+  test("rolls back batches already inserted from a rejected later history row", async () => {
     const dir = tempDir("spendwatch-capacity-batch-rollback-");
     const db = join(dir, "history.db");
     const input = join(dir, "history.jsonl");
-    importCapacityHistory(db, []);
+    await importCapacityHistory(db, []);
     const native = new Database(db);
     try {
       native.exec(`
@@ -193,7 +192,7 @@ describe("capacity history", () => {
     ];
     writeFileSync(input, records.map((record) => JSON.stringify(record)).join("\n"));
 
-    expect(() => importCapacityHistory(db, [input])).toThrow("late history row rejected");
+    await expect(importCapacityHistory(db, [input])).rejects.toThrow("late history row rejected");
     const check = new Database(db, { readonly: true });
     try {
       expect(check.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM capacity_history").get()?.count).toBe(0);
@@ -202,11 +201,11 @@ describe("capacity history", () => {
     }
   });
 
-  test("commits a large history file in bounded chunks, and a retry after a rejected row converges", () => {
+  test("commits a large history file in bounded chunks, and a retry after a rejected row converges", async () => {
     const dir = tempDir("spendwatch-capacity-chunks-");
     const db = join(dir, "history.db");
     const input = join(dir, "history.jsonl");
-    importCapacityHistory(db, []);
+    await importCapacityHistory(db, []);
     const start = Date.parse("2026-08-09T00:00:00Z");
     const records = (count: number, offset = 0) => Array.from({ length: count }, (_, index) => ({
       provider: "codex", account: "chunked@example.com", device: "chunks", source: "chunks",
@@ -223,7 +222,7 @@ describe("capacity history", () => {
       BEGIN SELECT RAISE(ABORT, 'late history row rejected'); END;
     `);
     native.close();
-    expect(() => importCapacityHistory(db, [input])).toThrow("late history row rejected");
+    await expect(importCapacityHistory(db, [input])).rejects.toThrow("late history row rejected");
     const partial = new Database(db, { readonly: true });
     let committed = 0;
     try {
@@ -236,8 +235,7 @@ describe("capacity history", () => {
     const retry = new Database(db);
     retry.exec("DROP TRIGGER reject_late_chunk");
     retry.close();
-    expect(importCapacityHistory(db, [input])).toEqual({ inserted: 5_001 - committed, accepted: 5_001 });
-    const final = new Database(db, { readonly: true });
+    expect(await importCapacityHistory(db, [input])).toEqual({ inserted: 5_001 - committed, accepted: 5_001 });    const final = new Database(db, { readonly: true });
     try {
       expect(final.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM capacity_history").get()?.count).toBe(5_001);
     } finally { final.close(); }

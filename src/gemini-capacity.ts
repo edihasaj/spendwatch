@@ -29,6 +29,7 @@ import { defaultPinsPath, profileSwapMessage, readProfilePins, reviewProfileSign
 import { sourceDeviceLabel } from "./source-device";
 import { t3AntigravityProfileOf } from "./antigravity-profiles";
 import type { GeminiQuota, GeminiWeek } from "./gemini-quota";
+import { quotaFailureLine } from "./job-log";
 
 /** Mirror of the CLI's own endpoint constants (chunk-37D3S3FZ.js:333387-333388). */
 export const GEMINI_CODE_ASSIST_ENDPOINT = "https://cloudcode-pa.googleapis.com";
@@ -108,9 +109,9 @@ export const GEMINI_UNKNOWN_MESSAGE = "Gemini quota read failed";
 export function reportGeminiFailure(
   failure: GeminiReadFailure,
   write: (chunk: string) => void = (chunk) => process.stderr.write(chunk),
+  now: () => number = Date.now,
 ): void {
-  const who = failure.email ? ` for ${failure.email}` : "";
-  write(`gemini capacity ${failure.reason}${who}: ${failure.message}\n`);
+  write(`${quotaFailureLine("gemini", failure, now)}\n`);
 }
 
 

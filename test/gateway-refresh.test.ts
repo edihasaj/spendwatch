@@ -55,7 +55,7 @@ function readWithRowArriving(w: ReturnType<typeof world>, between: () => void): 
       reader.flush(file);
     }
   }
-  return { statuses, readers, claims: new IncrementalReader(new Aggregator()), periods: [period] };
+  return { statuses, readers, claims: new IncrementalReader(new Aggregator()), periods: [period], skipped: [] };
 }
 
 const reportOf = (built: Built, id: string) => (built.readers.get(id)!.sink as Aggregator).report();

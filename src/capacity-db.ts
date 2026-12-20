@@ -1,6 +1,8 @@
 import { Database } from "./database";
-import { readFileSync } from "node:fs";
-import { gunzipSync } from "node:zlib";
+import { createReadStream } from "node:fs";
+import { pipeline } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
+import { createGunzip } from "node:zlib";
 import type { CapacityProvider, CodexLimitAccount, LimitWindow } from "./limits";
 import { capacityHistoryQueries } from "./capacity-history-query";
 
@@ -335,6 +337,34 @@ function normalizeHistoricalRecord(value: unknown): {
 }
 
 /**
+ * Yields the lines of a JSONL file (plain or `.gz`), reading 64 KiB at a time so the whole file
+ * is never held in memory. Lines and their order match `text.split("\n").filter(Boolean)`: a
+ * multi-byte character split across two reads is decoded whole by a StringDecoder.
+ */
+export async function* historyLines(input: string): AsyncGenerator<string> {
+  const source = createReadStream(input, { highWaterMark: 64 * 1024 });
+  // pipeline, not .pipe: an error on the file must reach the reader instead of leaving it waiting.
+  const stream: AsyncIterable<Buffer> = input.endsWith(".gz")
+    ? pipeline(source, createGunzip(), () => {})
+    : source;
+  const decoder = new StringDecoder("utf8");
+  let carry = "";
+  for await (const chunk of stream) {
+    const text = carry + decoder.write(chunk);
+    let start = 0;
+    let index: number;
+    while ((index = text.indexOf("\n", start)) >= 0) {
+      const line = text.slice(start, index);
+      start = index + 1;
+      if (line) yield line;
+    }
+    carry = text.slice(start);
+  }
+  const rest = carry + decoder.end();
+  if (rest) yield rest;
+}
+
+/**
  * Imports recorded capacity history. A file is committed in chunks of about
  * CAPACITY_HISTORY_COMMIT_ROWS windows, not as one transaction. A managed writer
  * holds the shared writer lock for its whole transaction, and any other archive
@@ -343,7 +373,7 @@ function normalizeHistoricalRecord(value: unknown): {
  * kept across chunks, so first-sample-wins still decides conflicts, and a retry of
  * an interrupted file converges because repeated samples are ignored.
  */
-export function importCapacityHistory(path: string, inputs: string[]): { inserted: number; accepted: number } {
+export async function importCapacityHistory(path: string, inputs: string[]): Promise<{ inserted: number; accepted: number }> {
   const db = openCapacityDatabase(path);
   try {
     const retention = db.query("SELECT history_floor_ms FROM capacity_retention WHERE id = 1").get() as { history_floor_ms: number } | null;
@@ -360,20 +390,14 @@ export function importCapacityHistory(path: string, inputs: string[]): { inserte
       }
     });
     for (const input of inputs) {
-      const raw = readFileSync(input);
-      const text = input.endsWith(".gz") ? gunzipSync(raw).toString("utf8") : raw.toString("utf8");
-      const records = text
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => {
-          try {
-            return normalizeHistoricalRecord(JSON.parse(line));
-          } catch {
-            return undefined;
-          }
-        });
       let pending: CapacityWindowValues[] = [];
-      for (const record of records) {
+      for await (const line of historyLines(input)) {
+        let record: ReturnType<typeof normalizeHistoricalRecord>;
+        try {
+          record = normalizeHistoricalRecord(JSON.parse(line));
+        } catch {
+          continue;
+        }
         if (!record || record.sampledAt < historyFloor) continue;
         accepted++;
         const observedAt = new Date(record.sampledAt).toISOString();

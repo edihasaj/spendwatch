@@ -117,8 +117,13 @@ describe("antigravity-login command", () => {
 
   test("Ctrl-C cancels the sign-in with exit 130 and leaves the profile alone", async () => {
     const { io, agy, stderr } = harness({ mode: "silent" });
-    setTimeout(() => process.emit("SIGINT"), 150);
-    const code = await runAntigravityLoginCommand(["antigravity-login", "--profile", "secondary", "--expect", EXPECTED, "--no-open", "--timeout", "30"], io);
+    const running = runAntigravityLoginCommand(["antigravity-login", "--profile", "secondary", "--expect", EXPECTED, "--no-open", "--timeout", "30"], io);
+    // Wait for the event that the sign-in is actually waiting (agy spawned and
+    // listening), not for a fixed delay that load can overrun.
+    for (const deadline = Date.now() + 10_000; agy.children.length === 0 && Date.now() < deadline;) await Bun.sleep(5);
+    expect(agy.children).toHaveLength(1);
+    process.emit("SIGINT");
+    const code = await running;
     expect(code).toBe(130);
     expect(stderr.join("")).toContain("Sign-in cancelled; the profile was not changed.");
     expect(agy.children[0]!.signals).toContain("SIGTERM");
@@ -140,8 +145,11 @@ describe("antigravity-login: cancellation and the running account", () => {
   for (const signal of ["SIGTERM", "SIGHUP"] as const) {
     test(`${signal} cancels the sign-in with exit 130, like Ctrl-C, and leaves no listener behind`, async () => {
       const { io, agy, stderr } = harness({ mode: "silent" });
-      setTimeout(() => process.emit(signal), 150);
-      const code = await runAntigravityLoginCommand(["antigravity-login", "--profile", "secondary", "--expect", EXPECTED, "--no-open", "--timeout", "30"], io);
+      const running = runAntigravityLoginCommand(["antigravity-login", "--profile", "secondary", "--expect", EXPECTED, "--no-open", "--timeout", "30"], io);
+      for (const deadline = Date.now() + 10_000; agy.children.length === 0 && Date.now() < deadline;) await Bun.sleep(5);
+      expect(agy.children).toHaveLength(1);
+      process.emit(signal);
+      const code = await running;
       expect(code).toBe(130);
       expect(stderr.join("")).toContain("Sign-in cancelled; the profile was not changed.");
       expect(agy.children[0]!.signals).toContain("SIGTERM");

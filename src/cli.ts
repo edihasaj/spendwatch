@@ -43,6 +43,7 @@ import { discover } from "./sources";
 import { configuredCaptureDir, historyCoverageOptions, publishCaptures, captureRefsForReports } from "./capture-cli";
 import { reportOperationalError } from "./telemetry";
 import { handleCliFailure } from "./cli-failure";
+import { jobFailureLine, quotaFailureLine, skippedRolloutsLine, stampLine } from "./job-log";
 import { recordArchiveSuccess } from "./archive-outage-gate";
 import { managedArchiveOpened } from "./database";
 import { runAntigravityLoginCommand } from "./antigravity-login-cli";
@@ -354,6 +355,12 @@ async function report(a: Args) {
   const measured = byPeriod.get(shown) ?? [];
   // Shown with each routed turn counted once where several Macs meet; `--json` passes the reports on as measured.
   const reports = settledAmong(measured, [...byPeriod.values()].flat());
+  if (built) {
+    // Each skipped file was logged where it failed; this line gives the count for the whole export.
+    const distinct = new Set([...built.statuses.flatMap((st) => st.skipped ?? []), ...built.skipped]
+      .map((entry) => `${entry.path}\n${entry.reason}`));
+    if (distinct.size) process.stderr.write(skippedRolloutsLine(distinct.size) + "\n");
+  }
   if (a.json) {
     // Every measured period ships in one payload so a collector can merge months
     // from several machines without a second pass over the transcripts. Imported
@@ -423,7 +430,7 @@ async function limits(a: Args) {
     const live = writeCapacitySnapshot(out, accounts, { collectedAt: nowMs() });
     notes.push(`\x1b[2m→ Capacity snapshot (${live.rows} new rows) appended to ${out}\x1b[0m\n`);
     if (a.historyInputs.length) {
-      const imported = importCapacityHistory(out, a.historyInputs);
+      const imported = await importCapacityHistory(out, a.historyInputs);
       notes.push(`\x1b[2m→ Capacity history (${imported.inserted} new rows from ${imported.accepted} records) imported\x1b[0m\n`);
     }
     // Session-equivalent forecasts are retained in the JSON contract only.
@@ -509,8 +516,7 @@ async function currentCapacity(provider: CapacityProvider | undefined, local = f
   // "no Claude account here", which is how an expired token stayed hidden.
   if (provider === "claude") {
     const entries = await currentClaudeCapacity(Date.now(), (failure) => {
-      const who = failure.email ? ` for ${failure.email}` : "";
-      process.stderr.write(`claude capacity ${failure.reason}${who}: ${failure.message}\n`);
+      process.stderr.write(quotaFailureLine("claude", failure) + "\n");
     });
     persistQuotaSnapshot("claude", entries);
     return entries;
@@ -530,7 +536,7 @@ async function currentCapacity(provider: CapacityProvider | undefined, local = f
   if (local || provider === "qwen") {
     const { collectLocalCapacity, LOCAL_PROVIDERS } = await import("./local-capacity-current");
     return collectLocalCapacity(local ? LOCAL_PROVIDERS : ["qwen"], undefined,
-      (name, message) => process.stderr.write(`${name} capacity unavailable: ${message}\n`));
+      (name, message) => process.stderr.write(quotaFailureLine(name, { reason: "unavailable", message }) + "\n"));
   }
   if (provider === "openrouter") {
     const { collectOpenRouterCapacity } = await import("./openrouter");
@@ -539,8 +545,7 @@ async function currentCapacity(provider: CapacityProvider | undefined, local = f
   }
   if (provider && provider !== "codex") throw new Error("capacity-current supports codex, claude, gemini, openrouter, qwen, or local");
   const entries = await currentCodexCapacity(Date.now(), (failure) => {
-    const who = failure.email ? ` for ${failure.email}` : "";
-    process.stderr.write(`codex capacity ${failure.reason}${who}: ${failure.message}\n`);
+    process.stderr.write(quotaFailureLine("codex", failure) + "\n");
   });
   persistQuotaSnapshot("codex", entries);
   return entries;
@@ -548,7 +553,7 @@ async function currentCapacity(provider: CapacityProvider | undefined, local = f
 
 async function capacityHistoryExport(a: Args) {
   const stats = await exportCapacityHistory(a.label ?? "local");
-  process.stderr.write(`exported ${stats.records.toLocaleString()} records${stats.firstAt ? ` from ${stats.firstAt} to ${stats.lastAt}` : ""}\n`);
+  process.stderr.write(stampLine(`exported ${stats.records.toLocaleString()} records${stats.firstAt ? ` from ${stats.firstAt} to ${stats.lastAt}` : ""}`) + "\n");
 }
 
 // Date.now is unavailable in some sandboxed contexts; tolerate it.
@@ -653,11 +658,13 @@ try {
   // existing report-then-rethrow behaviour.
   const temporaryExit = await handleCliFailure(error, argv, {
     report: reportOperationalError,
-    writeStderr: (line) => process.stderr.write(line),
+    writeStderr: (line) => process.stderr.write(stampLine(line)),
   });
   if (temporaryExit !== undefined) {
     process.exitCode = temporaryExit;
   } else {
+    // The raw crash that follows is Bun's own output; this timed line names the command that failed first.
+    process.stderr.write(jobFailureLine({ provider: "spendwatch", step: `${argv[0] ?? "report"} command`, error }) + "\n");
     throw error;
   }
 }

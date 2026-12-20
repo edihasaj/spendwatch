@@ -152,7 +152,7 @@ describe("local Qwen capacity", () => {
     expect(buildUtilizationPlans([account], Date.parse("2026-10-19T10:06:00Z"))).toEqual([]);
   });
 
-  test("never creates a quota history stream for unlimited local capacity", () => {
+  test("never creates a quota history stream for unlimited local capacity", async () => {
     const account = normalizeCodexLimits([
       qwen("studio", "2026-10-19T10:05:00Z", 1, 2, true),
     ])[0]!;
@@ -167,7 +167,7 @@ describe("local Qwen capacity", () => {
       sampledAt: "2026-10-19T10:05:00Z",
       windows: [{ kind: "weekly", usedPercent: 10, windowMinutes: 10_080 }],
     }));
-    expect(importCapacityHistory(database, [history])).toEqual({ inserted: 0, accepted: 0 });
+    expect(await importCapacityHistory(database, [history])).toEqual({ inserted: 0, accepted: 0 });
   });
 
   test("farm figures are global: the merge keeps the newest reading and never sums", () => {
