@@ -29,12 +29,43 @@ export interface GuardedReads {
   isGuarded(month: string, archiveLabel: string): boolean;
 }
 
-interface StoredRead {
+export interface StoredRead {
   observed: number;
   routed: number;
   ledger: boolean;
   /** When the stored read was written, in epoch milliseconds. */
   at: number;
+}
+
+/** The counting columns of one stored row, as the archive keeps them (NULL on rows from before each column). */
+export interface ArchivedCounts {
+  calls: number;
+  observed: number | null;
+  routed: number | null;
+  ledger: number | null;
+  updatedAt: number;
+}
+
+/** The read a stored row describes, with the defaults the archive's own queries apply (`storedRead`). */
+export function storedReadOf(row: ArchivedCounts): StoredRead {
+  return { observed: row.observed ?? row.calls, routed: row.routed ?? 0, ledger: row.ledger === 1, at: row.updatedAt };
+}
+
+/** What the archive holds under one label, read by `planLedgerMonths` before anything is written. */
+export interface StoredReads {
+  /** The label an installation's reports of `source` are stored under, or undefined when none is bound yet. */
+  label(source: string, installationId?: string): string | undefined;
+  /** The stored reads of one month under one label: its report row and its month row, when they exist. */
+  reads(month: string, label: string): StoredRead[];
+}
+
+/** Reads the archive with one statement per lookup. The writer supplies a snapshot that needs no statements. */
+export function databaseReads(db: Database): StoredReads {
+  return {
+    label: (source, installationId) => storedArchiveSource(db, source, installationId),
+    reads: (month, label) => [storedRead(db, "spend_report", month, label), storedRead(db, "spend_month", month, label)]
+      .filter((row): row is StoredRead => !!row),
+  };
 }
 
 interface Member {
@@ -107,7 +138,9 @@ function handsBack(involved: Member[]): boolean {
  * routed sources: "accept" writes each of them whatever is stored, "reject" writes none of them. A report this
  * returns nothing for is archived on its own, as before.
  */
-export function planLedgerMonths(db: Database, reports: Report[], guardedReads?: GuardedReads): Map<Report, Verdict> {
+export function planLedgerMonths(
+  db: Database, reports: Report[], guardedReads?: GuardedReads, reads: StoredReads = databaseReads(db),
+): Map<Report, Verdict> {
   const groups = new Map<string, { month: string; machine: string; installationId?: string; incoming: Map<RoutedSource, Report[]> }>();
   for (const report of reports) {
     if (!report.period?.month || observedOf(report) <= 0) continue;
@@ -125,10 +158,8 @@ export function planLedgerMonths(db: Database, reports: Report[], guardedReads?:
   for (const group of groups.values()) {
     const members = ROUTED_SOURCES.map((source): Member => {
       const label = group.machine ? `${group.machine}:${source}` : source;
-      const archived = storedArchiveSource(db, label, group.installationId);
-      const stored = archived
-        ? [storedRead(db, "spend_report", group.month, archived), storedRead(db, "spend_month", group.month, archived)].filter((row): row is StoredRead => !!row)
-        : [];
+      const archived = reads.label(label, group.installationId);
+      const stored = archived ? reads.reads(group.month, archived) : [];
       // One installation's month offered twice in one run: the fullest offer speaks for it.
       const offers = [...(group.incoming.get(source) ?? [])].sort((a, b) => observedOf(b) - observedOf(a));
       return { source, incoming: offers[0], rest: offers.slice(1), stored, archived };

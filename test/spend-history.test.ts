@@ -6,6 +6,7 @@ import { monthPeriod } from "../src/periods";
 import { loadMonthlySpend, writeMonthlySpend } from "../src/spend-history";
 import { archiveReport, initReportArchive, loadArchivedReports } from "../src/spend-report-archive";
 import { tempDir } from "./tmp";
+import { archiveContents, monthReport } from "./archive-write-fixtures";
 
 function dbPath(): string {
   return join(tempDir("spendwatch-months-"), "spendwatch.db");
@@ -347,5 +348,133 @@ describe("monthly spend archive", () => {
     const rolling = { ...report("2026-08", "studio:claude", 8_000), period: undefined };
     expect(writeMonthlySpend(path, [rolling], { generatedAt: 1 }).rows).toBe(0);
     expect(loadMonthlySpend(path)).toEqual([]);
+  });
+});
+
+/** Records each row the archive writes (table and label) with triggers, and reads them back, then clears them. */
+function writeLog(path: string): () => string[] {
+  const setup = new Database(path);
+  try {
+    setup.exec("CREATE TABLE IF NOT EXISTS archive_write_log (tbl TEXT NOT NULL, src TEXT NOT NULL)");
+    for (const table of ["spend_report", "spend_month", "spend_month_project", "spend_token_day", "spend_token_capture"]) {
+      for (const event of ["INSERT", "UPDATE", "DELETE"]) {
+        const row = event === "DELETE" ? "OLD" : "NEW";
+        setup.exec(`CREATE TRIGGER IF NOT EXISTS log_${table}_${event} AFTER ${event} ON ${table} BEGIN
+          INSERT INTO archive_write_log VALUES ('${table}', ${row}.source); END`);
+      }
+    }
+  } finally { setup.close(); }
+  return () => {
+    const db = new Database(path);
+    try {
+      const written = db.query<{ w: string }, []>("SELECT tbl || ' ' || src AS w FROM archive_write_log").all().map((row) => row.w);
+      db.exec("DELETE FROM archive_write_log");
+      return written;
+    } finally { db.close(); }
+  };
+}
+
+/** The stored tokens of one day row, or undefined when the archive holds none. */
+function storedDay(path: string, source: string, day: string, model: string): number | undefined {
+  const db = new Database(path, { readonly: true, create: false });
+  try {
+    return db.query<{ tokens: number }, [string, string, string]>(
+      "SELECT tokens FROM spend_token_day WHERE source = ? AND day = ? AND model = ?",
+    ).get(source, day, model)?.tokens;
+  } finally { db.close(); }
+}
+
+function nativeContents(path: string) {
+  const db = new Database(path, { readonly: true, create: false });
+  try {
+    return archiveContents((table) => db.query<Record<string, unknown>, []>(`SELECT * FROM ${table}`).all());
+  } finally { db.close(); }
+}
+
+const DAY = 86_400_000;
+
+describe("archive write path", () => {
+  test("an identical re-import writes no rows at all", () => {
+    const path = dbPath();
+    const reports = [monthReport("2026-07", "studio:codex"), monthReport("2026-07", "studio:claude"), monthReport("2026-08", "studio:codex")];
+    const closed = monthPeriod("2026-08").to;
+    writeMonthlySpend(path, reports, { generatedAt: closed + DAY });
+    const written = writeLog(path);
+    const again = writeMonthlySpend(path, reports.map((report) => ({ ...report })), { generatedAt: closed + 2 * DAY });
+
+    expect(written()).toEqual([]);
+    expect(again).toEqual({ months: [], rows: 0 });
+  });
+
+  test("a machine that changed rewrites its own rows and no one else's", () => {
+    const path = dbPath();
+    const unchanged = monthReport("2026-08", "studio:codex");
+    writeMonthlySpend(path, [unchanged, monthReport("2026-08", "macbook:codex"), monthReport("2026-08", "macbook:claude")], { generatedAt: 1 });
+    const written = writeLog(path);
+    writeMonthlySpend(path, [unchanged, monthReport("2026-08", "macbook:codex", { scale: 1.2, calls: 950 }),
+      monthReport("2026-08", "macbook:claude")], { generatedAt: 2 });
+
+    const labels = new Set(written().map((entry) => entry.split(" ").slice(1).join(" ")));
+    expect(labels).toEqual(new Set(["macbook:codex"]));
+  });
+
+  test("a changed month ends with exactly the rows a fresh archive holds for it", () => {
+    const incremental = dbPath(), fresh = dbPath();
+    const before = monthReport("2026-08", "studio:codex", { projects: [{ project: "a", tokens: 9_000, cost: 1 }, { project: "b", tokens: 2_000, cost: 0.2 }] });
+    const after = monthReport("2026-08", "studio:codex", {
+      calls: 1_000, scale: 1.1, measuredAt: before.tokenDays!.measuredAt + DAY,
+      projects: [{ project: "a", tokens: 9_500, cost: 1.1 }], missingDays: ["2026-08-03", "2026-08-04"],
+    });
+    const other = monthReport("2026-08", "studio:claude");
+    writeMonthlySpend(incremental, [before, other], { generatedAt: 1 });
+    writeMonthlySpend(incremental, [after, other], { generatedAt: 2 });
+    writeMonthlySpend(fresh, [after, other], { generatedAt: 2 });
+
+    expect(nativeContents(incremental)).toEqual(nativeContents(fresh));
+    expect(storedDay(incremental, "studio:codex", "2026-08-03", "gpt-5.5")).toBeUndefined();
+    expect(storedDay(incremental, "studio:claude", "2026-08-03", "gpt-5.5")).toBeDefined();
+  });
+
+  test("a stored row that differs from its report is repaired, not skipped", () => {
+    const path = dbPath();
+    const report = monthReport("2026-08", "studio:codex");
+    const closed = monthPeriod("2026-08").to;
+    writeMonthlySpend(path, [report], { generatedAt: closed + DAY });
+    const tamper = new Database(path);
+    try {
+      tamper.exec("UPDATE spend_month SET tokens = tokens + 1 WHERE source = 'studio:codex'");
+      tamper.exec("UPDATE spend_token_day SET tokens = tokens + 7 WHERE day = '2026-08-05' AND model = 'gpt-5.5'");
+    } finally { tamper.close(); }
+    const written = writeLog(path);
+    writeMonthlySpend(path, [report], { generatedAt: closed + 2 * DAY });
+
+    const expected = report.tokenDays!.rows.find((row) => row.day === "2026-08-05" && row.model === "gpt-5.5")!.tokens;
+    expect(written().length).toBeGreaterThan(0);
+    expect(loadMonthlySpend(path)[0]!.tokens).toBe(report.totalTokens);
+    expect(storedDay(path, "studio:codex", "2026-08-05", "gpt-5.5")).toBe(expected);
+  });
+
+  test("a thinner re-read with the same days writes nothing", () => {
+    const path = dbPath();
+    writeMonthlySpend(path, [monthReport("2026-08", "studio:codex", { calls: 900 })], { generatedAt: 1 });
+    const written = writeLog(path);
+    const thinner = writeMonthlySpend(path, [monthReport("2026-08", "studio:codex", { calls: 800 })], { generatedAt: 2 });
+
+    expect(written()).toEqual([]);
+    expect(thinner.rows).toBe(0);
+  });
+
+  test("a month read before it closed is written once more by the first read after it closed", () => {
+    const path = dbPath();
+    const report = monthReport("2026-07", "studio:codex");
+    const closed = monthPeriod("2026-07").to;
+    writeMonthlySpend(path, [report], { generatedAt: closed - DAY });
+    const written = writeLog(path);
+    writeMonthlySpend(path, [report], { generatedAt: closed + DAY });
+    expect(written()).toContain("spend_month studio:codex");
+    expect(loadMonthlySpend(path)[0]!.updatedAt).toBe(closed + DAY);
+
+    writeMonthlySpend(path, [report], { generatedAt: closed + 2 * DAY });
+    expect(written()).toEqual([]);
   });
 });

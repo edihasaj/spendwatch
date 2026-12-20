@@ -67,14 +67,21 @@ export const fullerRead = (table: string) =>
   `excluded.observed_calls >= COALESCE(${table}.observed_calls, ${table}.calls)` +
   ` AND COALESCE(excluded.routed_calls, 0) >= COALESCE(${table}.routed_calls, 0)`;
 
+export interface InstallationRow { installation_id: string; archive_source: string }
+
 /**
- * The archive source an installation's reports of `source` are stored under, without recording anything: undefined
- * for an installation the archive has not seen, which has nothing stored yet. Mirrors `archiveSource`.
+ * The installations of one source, in the order archiving reads them: the first one is the label an unlabeled read
+ * joins. The writer reads this once per run and keeps the list (see `archiveSource`).
  */
-export function storedArchiveSource(db: Database, source: string, installationId?: string): string | undefined {
-  const existing = db.query<{ installation_id: string; archive_source: string }, [string]>(
-    `SELECT installation_id, archive_source FROM spend_installation WHERE source = ? ORDER BY CASE WHEN archive_source = source THEN 0 ELSE 1 END, archive_source`,
+export function installationRows(db: Database, source: string): InstallationRow[] {
+  return db.query<InstallationRow, [string]>(
+    `SELECT installation_id, archive_source FROM spend_installation WHERE source = ?
+     ORDER BY CASE WHEN archive_source = source THEN 0 ELSE 1 END, archive_source`,
   ).all(source);
+}
+
+/** `storedArchiveSource` over installation rows already read. */
+export function storedSourceIn(existing: InstallationRow[], source: string, installationId?: string): string | undefined {
   if (!existing.length) return source;
   if (!installationId) return existing[0]!.archive_source;
   const match = existing.find((row) => row.installation_id === installationId);
@@ -82,12 +89,19 @@ export function storedArchiveSource(db: Database, source: string, installationId
   return existing.length === 1 && existing[0]!.installation_id === "legacy" ? existing[0]!.archive_source : undefined;
 }
 
-/** Bind old unlabeled measurements to the first installation, without copying totals. */
-export function archiveSource(db: Database, report: Report): string {
-  const existing = db.query<{ installation_id: string; archive_source: string }, [string]>(
-    `SELECT installation_id, archive_source FROM spend_installation WHERE source = ?
-     ORDER BY CASE WHEN archive_source = source THEN 0 ELSE 1 END, archive_source`,
-  ).all(report.source);
+/**
+ * The archive source an installation's reports of `source` are stored under, without recording anything: undefined
+ * for an installation the archive has not seen, which has nothing stored yet. Mirrors `archiveSource`.
+ */
+export function storedArchiveSource(db: Database, source: string, installationId?: string): string | undefined {
+  return storedSourceIn(installationRows(db, source), source, installationId);
+}
+
+/**
+ * Bind old unlabeled measurements to the first installation, without copying totals. `existing` holds the
+ * installations of `report.source`; when this writes one, it re-reads them into that same list.
+ */
+export function archiveSource(db: Database, report: Report, existing: InstallationRow[] = installationRows(db, report.source)): string {
   const id = report.installationId;
   if (!id && existing.length) return existing[0]!.archive_source;
   const match = existing.find((row) => row.installation_id === id);
@@ -95,7 +109,9 @@ export function archiveSource(db: Database, report: Report): string {
   if (id && existing.length === 1 && existing[0]!.installation_id === "legacy") {
     db.prepare("UPDATE spend_installation SET installation_id = ? WHERE source = ? AND installation_id = 'legacy'")
       .run(id, report.source);
-    return existing[0]!.archive_source;
+    const storage = existing[0]!.archive_source;
+    existing.splice(0, existing.length, ...installationRows(db, report.source));
+    return storage;
   }
   const split = report.source.lastIndexOf(":");
   const suffix = ` (installation ${existing.length + 1})`;
@@ -103,7 +119,17 @@ export function archiveSource(db: Database, report: Report): string {
     ? report.source.slice(0, split) + suffix + report.source.slice(split)
     : report.source + suffix;
   db.prepare("INSERT INTO spend_installation VALUES (?,?,?)").run(report.source, id ?? "legacy", storageSource);
+  existing.splice(0, existing.length, ...installationRows(db, report.source));
   return storageSource;
+}
+
+/**
+ * The report JSON the archive stores for a read. The writer compares stored rows with this exact text, so both
+ * must come from here.
+ */
+export function archivedReportJson(report: Report): string {
+  const { captureCoverage: _renderOnly, ...archived } = report;
+  return JSON.stringify(archived);
 }
 
 /**
@@ -128,7 +154,6 @@ export function storedReportRows(db: Database, month: string, source: string): s
 
 /** `force` writes the report whatever is stored: the caller has already decided for the month's sources together. */
 export function archiveReport(db: Database, report: Report, source: string, generatedAt: number, force = false): ArchiveOutcome {
-  const { captureCoverage: _renderOnly, ...archived } = report;
   const result = db.prepare(`
     INSERT INTO spend_report(month, source, calls, observed_calls, ledger, routed_calls, report_json, updated_at)
     VALUES (?,?,?,?,?,?,?,?)
@@ -137,7 +162,7 @@ export function archiveReport(db: Database, report: Report, source: string, gene
       routed_calls = excluded.routed_calls, report_json = excluded.report_json, updated_at = excluded.updated_at
     WHERE ${force ? "1 = 1" : fullerRead("spend_report")}
   `).run(report.period!.key, source, report.apiCalls, report.observedCalls ?? report.apiCalls, report.ledger ? 1 : 0,
-    report.routedCalls ?? 0, JSON.stringify(archived), generatedAt);
+    report.routedCalls ?? 0, archivedReportJson(report), generatedAt);
   if (result.changes > 0) return "accepted";
   const stored = db.query<{ routed: number }, [string, string]>(
     "SELECT COALESCE(routed_calls, 0) AS routed FROM spend_report WHERE month = ? AND source = ?",

@@ -1,3 +1,7 @@
+import type {Database} from "bun:sqlite";
+import type {Report} from "./aggregate";
+import {batches} from "./archive-batch";
+
 export interface TokenDays {
   timeZone: string;
   measuredAt: number;
@@ -43,46 +47,105 @@ export class TokenDayAccumulator {
     };
   }
 }
-import type {Database} from "bun:sqlite";
-import type {Report} from "./aggregate";
 
+
+/** One day bucket of a report: the tokens of one model on one calendar day in the report's time zone. */
+export interface DayBucket { day: string; model: string; tokens: number }
+
+/** A stored day row, with the measurement time that wrote it. */
+export interface StoredDay extends DayBucket { measuredAt: number }
+
+/** The stored rows of one archive source and time zone, keyed by `dayKey`. */
+export type DayStore = Map<string, StoredDay>;
+
+/** A report's day buckets, validated: they add up to its total and no key repeats. */
+export interface DailyBuckets { timeZone: string; measuredAt: number; rows: DayBucket[] }
+
+/** Rows to remove, then rows to write. A write is final: it carries the value the row must hold. */
+export interface DayPlan { remove: StoredDay[]; write: StoredDay[] }
+
+export const dayKey = (day: string, model: string): string => JSON.stringify([day, model]);
+
+const dayFormat = (timeZone: string) => new Intl.DateTimeFormat("en-CA", {timeZone});
 
 /**
- * How a run's daily buckets meet what the archive already holds.
- * - "replace": this run saw the whole month (its full report was accepted), so
- *   its own days are the truth and the previous rows for them are stale.
- * - "merge": the archive kept a fuller read, so only raise a day that this run
- *   measured higher — never shrink one from a partial re-read.
+ * The buckets the archive writes for this report, or undefined when it writes none. Missing timestamps are not
+ * measured zero, so a report whose buckets do not add up to its total writes no days at all.
  */
-export function archiveTokenDays(db: Database, report: Report, source: string, mode: "replace" | "merge" = "merge"): void {
+export function validDailyBuckets(report: Report): DailyBuckets | undefined {
   const daily = report.tokenDays;
-  if (!daily || !Number.isSafeInteger(daily.measuredAt) || daily.measuredAt <= 0) return;
-  new Intl.DateTimeFormat("en-CA", {timeZone: daily.timeZone}).format(daily.measuredAt);
+  if (!daily || !Number.isSafeInteger(daily.measuredAt) || daily.measuredAt <= 0) return undefined;
+  dayFormat(daily.timeZone).format(daily.measuredAt);
   const keys = new Set<string>();
   let total = 0;
   for (const row of daily.rows) {
-    const key = JSON.stringify([row.day, row.model]);
+    const key = dayKey(row.day, row.model);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(row.day) || typeof row.model !== "string" ||
-        !Number.isSafeInteger(row.tokens) || row.tokens < 0 || keys.has(key)) return;
+        !Number.isSafeInteger(row.tokens) || row.tokens < 0 || keys.has(key)) return undefined;
     keys.add(key); total += row.tokens;
   }
-  if (total !== report.totalTokens) return; // missing timestamps are not measured zero
-  if (mode === "replace" && report.period) {
-    // Day keys are ISO in this timezone, so a text range covers the period.
-    const day = (ts: number) => new Intl.DateTimeFormat("en-CA", {timeZone: daily.timeZone}).format(ts);
-    db.prepare("DELETE FROM spend_token_day WHERE source = ? AND time_zone = ? AND day >= ? AND day <= ?")
-      .run(source, daily.timeZone, day(report.period.from), day(report.period.to - 1));
+  return total === report.totalTokens ? daily : undefined;
+}
+
+/**
+ * What archiving `daily` changes in `stored`. `replace` (an accepted read) makes the days of its period exactly its
+ * own, so a stored day in the period that the read lacks is removed. `merge` (a partial read) never removes a day and
+ * only raises one it measured higher. A row that already holds its final value is not planned at all, so its row
+ * version survives and an identical re-import plans nothing.
+ */
+export function planDayWrites(
+  stored: DayStore, daily: DailyBuckets, period: { from: number; to: number } | undefined, mode: "replace" | "merge",
+): DayPlan {
+  const format = dayFormat(daily.timeZone);
+  const day = (ts: number) => format.format(ts);
+  const replace = mode === "replace" && period !== undefined;
+  const first = replace ? day(period!.from) : "", last = replace ? day(period!.to - 1) : "";
+  const inPeriod = (value: string) => replace && value >= first && value <= last;
+  const incoming = new Set<string>();
+  const remove: StoredDay[] = [], write: StoredDay[] = [];
+  for (const row of daily.rows) {
+    incoming.add(dayKey(row.day, row.model));
+    const held = stored.get(dayKey(row.day, row.model));
+    if (inPeriod(row.day)) {
+      // Replaced days are written exactly: a held row with the same values stays, any other is removed and inserted.
+      if (held?.tokens === row.tokens && held.measuredAt === daily.measuredAt) continue;
+      if (held) remove.push(held);
+      write.push({ ...row, measuredAt: daily.measuredAt });
+    } else if (!held) {
+      write.push({ ...row, measuredAt: daily.measuredAt });
+    } else {
+      // The ON CONFLICT rule of `writeDays`, computed here so a row it would leave unchanged is never sent.
+      const measuredAt = row.tokens >= held.tokens ? daily.measuredAt : held.measuredAt;
+      const tokens = Math.max(held.tokens, row.tokens);
+      if (tokens !== held.tokens || measuredAt !== held.measuredAt) write.push({ ...row, tokens, measuredAt });
+    }
   }
-  db.prepare(`
-    INSERT INTO spend_token_capture VALUES (?,?,?,?)
-    ON CONFLICT(source,time_zone,month) DO UPDATE SET
-      measured_at=MAX(spend_token_capture.measured_at,excluded.measured_at)
-  `).run(source, daily.timeZone, report.period!.key, daily.measuredAt);
-  const upsert = db.prepare(`
-    INSERT INTO spend_token_day VALUES (?,?,?,?,?,?)
-    ON CONFLICT(day,source,time_zone,model) DO UPDATE SET
-      measured_at=CASE WHEN excluded.tokens>=spend_token_day.tokens THEN excluded.measured_at ELSE spend_token_day.measured_at END,
-      tokens=MAX(spend_token_day.tokens,excluded.tokens)
-  `);
-  for (const row of daily.rows) upsert.run(row.day, source, daily.timeZone, row.model, row.tokens, daily.measuredAt);
+  if (replace) {
+    for (const held of stored.values()) {
+      if (inPeriod(held.day) && !incoming.has(dayKey(held.day, held.model))) remove.push(held);
+    }
+  }
+  return { remove, write };
+}
+
+/**
+ * Applies a plan to one source and time zone, in batches of at most 200 rows, and keeps `stored` equal to the rows
+ * the database now holds. The insert keeps the merge rule: the removals above have already cleared any row a
+ * replace rewrites, so only a merge row can meet a conflict, and then the rule keeps the larger value.
+ */
+export function writeDays(db: Database, source: string, timeZone: string, stored: DayStore, plan: DayPlan): void {
+  for (const group of batches(plan.remove)) {
+    db.prepare("DELETE FROM spend_token_day WHERE source = ? AND time_zone = ? AND (" +
+      group.map(() => "(day = ? AND model = ?)").join(" OR ") + ")")
+      .run(source, timeZone, ...group.flatMap((row) => [row.day, row.model]));
+  }
+  for (const row of plan.remove) stored.delete(dayKey(row.day, row.model));
+  for (const group of batches(plan.write)) {
+    db.prepare("INSERT INTO spend_token_day VALUES " + group.map(() => "(?,?,?,?,?,?)").join(",") + `
+      ON CONFLICT(day,source,time_zone,model) DO UPDATE SET
+        measured_at=CASE WHEN excluded.tokens>=spend_token_day.tokens THEN excluded.measured_at ELSE spend_token_day.measured_at END,
+        tokens=MAX(spend_token_day.tokens,excluded.tokens)`)
+      .run(...group.flatMap((row) => [row.day, source, timeZone, row.model, row.tokens, row.measuredAt]));
+  }
+  for (const row of plan.write) stored.set(dayKey(row.day, row.model), row);
 }

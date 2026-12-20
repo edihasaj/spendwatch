@@ -275,6 +275,19 @@ The daily/monthly token summary and quota burn paths use the same database
 factory as the server. Staging explicitly disables observation and every Web
 Push send path, while preserving notification configuration in its isolated copy.
 
+Monthly spend archive writes (`writeMonthlySpend`, body in `src/archive-writes.ts`) keep one
+transaction for the whole run, so months that routed sources share still move together. Before
+writing, the run reads what the archive holds in a few bulk queries (installations, month and report
+rows, projects, day rows and capture times). The statement count therefore does not grow with the
+number of reports. A (month, archive source) is skipped only when every stored value this run would
+write is already equal: the report JSON text, the counting columns, the month row, the project rows,
+the day rows and the capture time. A closed month whose stored update time is still before its close
+is written once more, so the completeness test in `src/archive-ledger.ts` keeps working. Differing day
+rows are written in batches of 200 with the same `ON CONFLICT` rule, and identical day rows keep their
+row versions, which the website's read cache keys on. A skipped row keeps its old `updated_at`, so the
+month card says "Last changed". `test/managed-archive-writes.test.ts` counts the statements sent over
+the libpq connection and compares row versions with `xmin`.
+
 The representative import found a legacy NUL byte in `samples.detail`.
 That logical text field uses PostgreSQL BYTEA with a type tag: zero for UTF-8
 text and one for historical binary values. Text is decoded with strict UTF-8;
