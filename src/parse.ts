@@ -64,7 +64,9 @@ export type Event =
   | { t: "prompt"; sessionId: string; promptId: string; text: string; sidechain: boolean; ts: number }
   | { t: "api"; sessionId: string; requestId: string; model?: string; modelProvider?: string; usage: Usage; costUsd?: number; sidechain: boolean; ts: number; gateway?: GatewayMark; accountAttribution?: AccountAttribution; agent?: AgentTag;
     /** True when no dated rate covers this call: its cost shows as `unavailable`, never as a free $0. */
-    unpriced?: boolean }
+    unpriced?: boolean;
+    /** True on a line Claude Code copied from another session when it forked it: the call was made there. */
+    copied?: true }
   | { t: "tooluse"; sessionId: string; requestId: string; id: string; name: string; argChars: number; sub?: string; deep?: string; detail?: string; ts: number }
   | { t: "toolresult"; sessionId: string; id: string; chars: number; error?: boolean; exit?: number; ts: number }
   | { t: "meta"; sessionId: string; project?: string; model?: string; ts: number }
@@ -195,7 +197,7 @@ export function* parseLine(line: string, ctx?: ClaudeCtx): Generator<Event> {
       } else {
         // Without the gateway source, the call keeps its id here, unlabelled but for the mark, so a serving Mac's
         // report can still settle it, as a Codex rollout's marked record does.
-        yield { t: "api", sessionId, requestId, model: m.model, usage, sidechain, ts, ...(agent ? { agent } : {}), ...(isMarked(messageId) ? { gateway: { id: markedId(messageId), role: "unconfirmed" as const } } : {}) };
+        yield { t: "api", sessionId, requestId, model: m.model, usage, sidechain, ts, ...(agent ? { agent } : {}), ...(d.forkedFrom ? { copied: true as const } : {}), ...(isMarked(messageId) ? { gateway: { id: markedId(messageId), role: "unconfirmed" as const } } : {}) };
       }
     }
     if (Array.isArray(m.content)) {

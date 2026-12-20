@@ -219,6 +219,59 @@ describe("a month the ledger already took over", () => {
   });
 });
 
+describe("the month the gateway is removed", () => {
+  // With the ledger: Codex observed 100 calls, 10 of them billed as Claude rows beside Claude's own 50.
+  const routed = () => [
+    read("studio:codex", 90, { observedCalls: 100, ledger: true, routedCalls: 10 }),
+    read("studio:claude", 60, { ledger: true, routedCalls: 10 }),
+  ];
+  const after = (reports: Report[]) => {
+    const path = dbPath();
+    writeMonthlySpend(path, routed(), { generatedAt: 1 });
+    writeMonthlySpend(path, reports, { generatedAt: 2 });
+    return stored(path);
+  };
+
+  test("hands the routed turns back to Codex and keeps growing", () => {
+    const path = dbPath();
+    writeMonthlySpend(path, routed(), { generatedAt: 1 });
+    writeMonthlySpend(path, [read("studio:codex", 120), read("studio:claude", 55)], { generatedAt: 2 });
+    expect(stored(path)).toEqual(both({ "studio:codex": 120, "studio:claude": 55 }));
+    writeMonthlySpend(path, [read("studio:codex", 130), read("studio:claude", 70)], { generatedAt: 3 });
+    expect(stored(path)).toEqual(both({ "studio:codex": 130, "studio:claude": 70 }));
+  });
+
+  test("takes Claude's read when Codex had already taken its own back alone", () => {
+    const path = dbPath();
+    writeMonthlySpend(path, [read("studio:codex", 100), read("studio:claude", 60, { ledger: true, routedCalls: 10 })], { generatedAt: 1 });
+    writeMonthlySpend(path, [read("studio:codex", 110), read("studio:claude", 75)], { generatedAt: 2 });
+    expect(stored(path)).toEqual(both({ "studio:codex": 110, "studio:claude": 75 }));
+  });
+
+  test("leaves a month alone whose transcripts rotated, that gained nothing, or that was not read in full", () => {
+    const kept = both({ "studio:codex": 90, "studio:claude": 60 });
+    expect(after([read("studio:codex", 150), read("studio:claude", 49)])).toEqual(kept);
+    expect(after([read("studio:codex", 99), read("studio:claude", 500)])).toEqual(kept);
+    expect(after([read("studio:codex", 100), read("studio:claude", 50)])).toEqual(kept);
+    expect(after([read("studio:codex", 500)])).toEqual(kept);
+    expect(after([read("studio:codex", 500), read("studio:claude", 500, { ledger: true })])).toEqual(kept);
+  });
+
+  test("replaces the days with the read's own, so no routed turn stays in two sources", () => {
+    const day = (model: string, tokens: number) => ({ tokenDays: { timeZone: "UTC", measuredAt: 1, rows: [{ day: "2026-10-05", model, tokens }] } }) as Partial<Report>;
+    const path = dbPath();
+    writeMonthlySpend(path, [
+      read("studio:codex", 90, { observedCalls: 100, ledger: true, routedCalls: 10, ...day("gpt-6-sol", 9000) }),
+      read("studio:claude", 60, { ledger: true, routedCalls: 10, ...day("claude-opus-5-5", 6000) }),
+    ], { generatedAt: 1 });
+    writeMonthlySpend(path, [read("studio:codex", 120, day("gpt-6-sol", 12000)), read("studio:claude", 55, day("claude-opus-5-5", 5500))], { generatedAt: 2 });
+    const db = new Database(path, { readonly: true });
+    const rows = db.query<{ source: string; tokens: number }, []>("SELECT source, SUM(tokens) AS tokens FROM spend_token_day GROUP BY source ORDER BY source").all();
+    db.close();
+    expect(rows).toEqual([{ source: "studio:claude", tokens: 5500 }, { source: "studio:codex", tokens: 12000 }]);
+  });
+});
+
 describe("archives written before these columns", () => {
   function legacy(): string {
     const path = dbPath();

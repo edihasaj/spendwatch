@@ -244,3 +244,34 @@ describe("sqlite snapshot", () => {
     db.close();
   });
 });
+
+describe("forked Claude sessions", () => {
+  const call = (session: string, requestId: string, output: number, forkedFrom?: string) => JSON.stringify({
+    type: "assistant", requestId, sessionId: session, timestamp: TS, ...(forkedFrom ? { forkedFrom: { sessionId: forkedFrom, messageUuid: "m" } } : {}),
+    message: { id: `msg_${requestId}`, model: "claude-opus-4-8", usage: { input_tokens: 0, output_tokens: output }, content: [{ type: "tool_use", id: `toolu_${requestId}`, name: "Bash", input: { command: "make" } }] },
+  });
+  const read = (files: Record<string, string[]>) => {
+    const agg = new Aggregator();
+    for (const [name, lines] of Object.entries(files)) {
+      const fold = agg.stream(name, "demo", "claude", `${name}@example.com`);
+      for (const line of lines) for (const event of parseLine(line)) fold(event);
+    }
+    return agg.report();
+  };
+  const original = [call("original", "req_1", 100), call("original", "req_2", 10)];
+  const fork = (name: string, own: string) => [call(name, "req_1", 100, "original"), call(name, "req_2", 10, "original"), call(name, own, 1)];
+
+  test("count a copied call once, in the session that made it", () => {
+    const report = read({ b: fork("b", "req_3"), a: original, c: fork("c", "req_4") });
+    expect([report.apiCalls, report.totalTokens, report.sessions]).toEqual([4, 112, 3]);
+    expect(Object.fromEntries(report.accounts.map((row) => [row.account, row.tokens]))).toEqual({ "a@example.com": 110, "b@example.com": 1, "c@example.com": 1 });
+    expect(report.tools.find((row) => row.name === "Bash")!.calls).toBe(4);
+    // The archive compares reads by the calls observed, copies included, so a month stored before this is still replaced.
+    expect(report.observedCalls).toBe(8);
+  });
+
+  test("keep a copied call when the session that made it is gone", () => {
+    const report = read({ b: fork("b", "req_3"), c: fork("c", "req_4") });
+    expect([report.apiCalls, report.totalTokens]).toEqual([4, 112]);
+  });
+});

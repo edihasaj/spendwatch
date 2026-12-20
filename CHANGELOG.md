@@ -6,6 +6,11 @@
   billed without a recorded caller. AutoReview's ledger is now read from its default place. See `docs/usage-ledgers.md`.
 - Price those records at the standard rates. They sum many requests, so the long-context rates were applied by mistake
   to Mission Runtime and AutoReview records. Months already stored keep their cost.
+- Keep a month growing after the subscription gateway is removed. Reads without its ledger were refused for good by
+  a month that held gateway-billed calls, so Claude Code and Codex stopped at the last read with the ledger. Such a
+  month now takes a fuller read of all its sources together; closed months are unchanged.
+- Count a Claude Code call once when its session was forked. A fork copies the earlier lines, and each copy was
+  counted again.
 - Count opencode calls to every provider, not only to the self-hosted model, and read the sessions in Wieldr's own
   Codex homes.
 - Treat a managed writer lock held by another process (`55P03`) as temporary for every CLI command, as the capacity

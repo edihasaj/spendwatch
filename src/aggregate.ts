@@ -29,7 +29,7 @@ interface StreamState {
   currentPromptKey?: string;
   toolUse: Map<string, { name: string; argChars: number; idx: number; promptKey?: string; sub?: string; deep?: string; detail?: string }>;
   results: Array<{ name: string; tokens: number; idx: number; promptKey?: string; sub?: string; deep?: string; detail?: string; error?: boolean; exit?: number }>;
-  usage: Map<string, { agent?: AgentTag; model?: string; modelProvider?: string; usage: Usage; costUsd?: number; unpriced?: boolean; promptKey?: string; lastTs: number; gateway?: GatewayMark; accountAttribution?: AccountAttribution }>;
+  usage: Map<string, { agent?: AgentTag; model?: string; modelProvider?: string; usage: Usage; costUsd?: number; unpriced?: boolean; promptKey?: string; lastTs: number; gateway?: GatewayMark; accountAttribution?: AccountAttribution; copied?: true }>;
   firstUserText?: string;
 }
 
@@ -284,7 +284,7 @@ export class Aggregator {
           prior.usage.cache5m === e.usage.cache5m && prior.usage.cache1h === e.usage.cache1h;
         s.usage.set(e.requestId, {
           model: e.model, modelProvider: e.modelProvider, usage: e.usage, costUsd: e.costUsd, promptKey: s.currentPromptKey,
-          lastTs: e.ts, gateway: e.gateway, ...(e.agent ? { agent: e.agent } : {}), ...(e.unpriced ? { unpriced: true } : {}),
+          lastTs: e.ts, gateway: e.gateway, ...(e.agent ? { agent: e.agent } : {}), ...(e.unpriced ? { unpriced: true } : {}), ...(e.copied ? { copied: true as const } : {}),
           // An event that names its own account (Antigravity, from the log of the process that made the call) wins;
           // otherwise a streamed rewrite keeps the account its first version had.
           ...(e.accountAttribution ? { accountAttribution: e.accountAttribution }
@@ -311,6 +311,21 @@ export class Aggregator {
         break;
       }
     }
+  }
+
+  /**
+   * Where a call that was copied is counted. Forking a Claude session copies its earlier lines into the new file,
+   * request ids included, so one call can sit in many files; it belongs to the one that made it, or to one copy when
+   * that file is gone.
+   */
+  private copiedCallOwners(): Map<string, StreamState> {
+    const owners = new Map<string, StreamState>();
+    for (const s of this.streams.values())
+      for (const [requestId, u] of s.usage) if (u.copied && !owners.has(requestId)) owners.set(requestId, s);
+    if (!owners.size) return owners;
+    for (const s of this.streams.values())
+      for (const [requestId, u] of s.usage) if (!u.copied && owners.has(requestId)) owners.set(requestId, s);
+    return owners;
   }
 
   report(topN = 15, accountFilter?: string): Report {
@@ -351,9 +366,12 @@ export class Aggregator {
     const gatewayUnconfirmed: UnconfirmedCall[] = [];
     const gatewayBilled: string[] = [];
     const attribution = { configuredRoute: 0, profile: 0, unknown: 0 };
+    const owners = this.copiedCallOwners();
 
     for (const s of this.streams.values()) {
       const includedCallIndices = new Set<number>();
+      // Calls of this stream counted in the session it was forked from, with the tools they ran.
+      const elsewhere = new Set<number>();
       if (!accountNeedle) {
         // Streams from parsers that never emit `observed` (Claude, Grok, pi) still
         // know how many calls they folded, so fall back to those — and to the routed calls a
@@ -366,6 +384,10 @@ export class Aggregator {
       }
       sources.add(s.source);
       for (const [requestId, u] of s.usage) {
+        if (u.copied && owners.get(requestId) !== s) {
+          elsewhere.add(s.callIdx.get(requestId)!);
+          continue;
+        }
         const gatewayRoute = u.modelProvider === "subscription_gateway";
         const configuredAlias = s.codexAttributor?.hasConfiguredAlias(u.model) ?? false;
         const resolved = u.accountAttribution ?? (s.source === "codex" && (gatewayRoute || configuredAlias)
@@ -438,6 +460,7 @@ export class Aggregator {
         observedCalls += includedCallIndices.size;
       }
       for (const [, tu] of s.toolUse) {
+        if (elsewhere.has(tu.idx)) continue;
         if (accountNeedle && !includedCallIndices.has(tu.idx)) continue;
         const targets: Array<[Map<string, ToolRow>, Map<string, Map<string, SampleRow>>, string]> = [[tools, samp.tools, tu.name]];
         if (tu.sub) targets.push([bash, samp.bash, tu.sub]);
@@ -455,6 +478,7 @@ export class Aggregator {
         }
       }
       for (const r of s.results) {
+        if (elsewhere.has(r.idx)) continue;
         if (accountNeedle && !includedCallIndices.has(r.idx)) continue;
         const laterCalls = accountNeedle
           ? [...includedCallIndices].filter((index) => index > r.idx).length
