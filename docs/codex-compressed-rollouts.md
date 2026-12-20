@@ -49,6 +49,28 @@ from logd`).
 The cache holds roughly the decoded size of the archives in the longest report
 window. On Studio in November 2026 that was about 15 to 20 GB.
 
+## Unreadable archives
+
+One archive that cannot be read is skipped, and the rest of the export still
+runs. An archive is unreadable when it is a malformed or truncated stream, when
+`zstd` fails on it, when it is a link that is dangling or retargeted, or when it
+changed while it was being read.
+
+- The export logs one line per skipped file, with a time, the file name and the
+  reason. It then logs a summary line with the count of distinct skipped files.
+  Watch mode logs a file once, not on every poll.
+- The count is also kept on the Codex source status (`skipped`) in the report
+  result.
+- The export still fails when the fault is the decoder or the cache, because
+  that affects every archive: `zstd` cannot be started, the decoded cache is not
+  a private directory, or the cache reached its size limit.
+- A skipped file drops its calls from this export only. The archive keeps a
+  month's stored totals unless a read sees at least as many observed calls and
+  routed calls as the store (`fullerRead` in `src/spend-report-archive.ts`), so
+  a skipped file never lowers a stored total. Tokens and cost move with the calls
+  in the same row, so they are kept too. `test/robust-export.test.ts` checks this
+  with a truncated archive.
+
 ## Regression guard
 
 `test/codex-decoded-cache.test.ts` checks that a second run reuses the decoded

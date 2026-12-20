@@ -1,6 +1,14 @@
 # Changelog
 
 ## Unreleased
+- Skip one unreadable, truncated or malformed Codex rollout instead of aborting the whole export. The skipped file is
+  named with its reason in the log, counted in the summary and on the source status, and the rest is exported. A
+  skipped file never lowers a stored month. The decoder and cache faults still stop the export. See
+  `docs/codex-compressed-rollouts.md`.
+- Put a time at the start of every quota-read, rollout and capacity-history log line. Failure lines name the provider,
+  the account and the reason; the wording scripts match is unchanged.
+- Read the capacity history import line by line. A 300 MB history file used to load into memory whole; its peak
+  memory is now about 86 MB instead of about 1.5 GB, with identical imported rows.
 - Import monthly spend faster. Each import rewrote every month of every Mac and wrote the daily detail one row per
   statement, so the single archive transaction ran for minutes and refused other writers. An import now reads the
   archive in a few bulk queries and writes only the rows whose stored values would change, so an unchanged re-import

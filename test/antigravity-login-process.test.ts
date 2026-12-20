@@ -2,7 +2,7 @@
 // timer that outlives the sign-in, so these check that the process exits promptly after an early refusal, and that a
 // terminating signal cancels the sign-in with the same exit code as Ctrl-C.
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { antigravityProfileHome } from "../src/antigravity-profiles";
 import { tempDir } from "./tmp";
@@ -38,6 +38,7 @@ process.stdin.on("data", (chunk) => {
   }
 });
 setInterval(() => {}, 1000);
+require("node:fs").writeFileSync(require("node:path").join(require("node:path").dirname(process.argv[1] ?? ""), "ready"), "");
 `);
   chmodSync(script, 0o700);
   return directory;
@@ -50,39 +51,41 @@ function harness(mode: "refuse" | "silent") {
   const file = join(home, "antigravity-oauth-token");
   writeFileSync(file, signInJson(EXPECTED, "PROFILE-OLD-ACCESS-0002"), { mode: 0o600 });
   const pinsPath = join(tempDir("antigravity-login-process-pins-"), "pins.json");
+  const agyDir = fakeAgy(mode);
   const env = {
     HOME: base,
     USERPROFILE: base,
-    PATH: `${fakeAgy(mode)}:/usr/bin:/bin`,
+    PATH: `${agyDir}:/usr/bin:/bin`,
     SPENDWATCH_ANTIGRAVITY_PINS: pinsPath,
   };
   const args = ["antigravity-login", "--profile", "secondary", "--expect", EXPECTED, "--no-open", "--timeout", "10"];
   const spawn = () => Bun.spawn([process.execPath, join(ROOT, "src", "cli.ts"), ...args], {
     cwd: ROOT, env, stdin: "ignore", stdout: "pipe", stderr: "pipe",
   });
-  return { file, pinsPath, spawn };
+  return { file, pinsPath, spawn, ready: join(agyDir, "ready") };
 }
 
 describe("antigravity-login as a process", () => {
   test("an early refusal from agy ends the command at once, not at the timeout", async () => {
     const { file, pinsPath, spawn } = harness("refuse");
-    const started = Date.now();
     const child = spawn();
     const code = await child.exited;
-    const elapsed = Date.now() - started;
-
+    // The outcome, not a stopwatch, shows that the refusal ended the command: a timeout would print its own message.
     expect(code).toBe(1);
-    expect(elapsed).toBeLessThan(8_000);
-    expect(await new Response(child.stderr).text()).toContain("agy could not finish the sign-in");
+    const stderr = await new Response(child.stderr).text();
+    expect(stderr).toContain("agy could not finish the sign-in");
+    expect(stderr).not.toContain("did not finish in time");
     expect(await Bun.file(file).text()).toBe(signInJson(EXPECTED, "PROFILE-OLD-ACCESS-0002"));
     expect(await Bun.file(pinsPath).exists()).toBe(false);
   }, 30_000);
 
   for (const signal of ["SIGTERM", "SIGHUP"] as const) {
     test(`${signal} cancels a waiting sign-in with the same exit code as Ctrl-C`, async () => {
-      const { file, spawn } = harness("silent");
+      const { file, spawn, ready } = harness("silent");
       const child = spawn();
-      await Bun.sleep(1_500);
+      // Wait until the fake agy has started and is listening, not a fixed delay.
+      for (const deadline = Date.now() + 10_000; !existsSync(ready) && Date.now() < deadline;) await Bun.sleep(5);
+      expect(existsSync(ready)).toBe(true);
       child.kill(signal);
       expect(await child.exited).toBe(130);
       expect(await new Response(child.stderr).text()).toContain("Sign-in cancelled; the profile was not changed.");

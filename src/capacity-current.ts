@@ -87,6 +87,7 @@ export interface CodexCapacityReadFailure {
   email?: string;
   reason: "unavailable";
   message: string;
+  status?: number;
 }
 
 interface AppServerAccount {
@@ -392,12 +393,14 @@ export async function currentCodexCapacity(
     if (item.status !== "fulfilled" || !item.value) {
       if (item.status === "rejected" && onFailure) {
         const error = item.reason;
+        const status = (error as { status?: number })?.status;
         onFailure({
           email: profileEntries[index]?.[0],
           reason: "unavailable",
+          status: typeof status === "number" ? status : undefined,
           message: error instanceof CapacityCoordinatorUnavailableError
             ? "capacity coordinator unavailable"
-            : "capacity unavailable",
+            : error instanceof Error ? error.message : String(error),
         });
       }
       continue;

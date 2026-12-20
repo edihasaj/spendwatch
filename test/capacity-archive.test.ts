@@ -53,7 +53,7 @@ describe("capacity archive", () => {
       sampledAt: "2025-02-10T00:00:00Z", plan: "pro",
       windows: [{ kind: "session", usedPercent: 12, windowMinutes: 300 }],
     }));
-    expect(importCapacityHistory(database, [historical])).toEqual({ inserted: 0, accepted: 0 });
+    expect(await importCapacityHistory(database, [historical])).toEqual({ inserted: 0, accepted: 0 });
     expect(counts(database)).toEqual({ windows: 2, accounts: 1 });
 
     expect(await restoreCapacityArchive(database, archived.archive!)).toMatchObject({ windows: 2, accounts: 1 });

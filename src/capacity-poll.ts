@@ -10,6 +10,7 @@ import {
   CapacityCoordinatorUnavailableError,
   coordinatorAccessHeaders,
 } from "./capacity-coordinator-client";
+import { jobFailureLine } from "./job-log";
 
 export type PollProvider = "claude" | "codex" | "gemini";
 export type PollSnapshot = CapacityResult | ClaudeCapacityResult | GeminiCapacityResult;
@@ -535,7 +536,7 @@ export async function handleCapacityPoll(
       try {
         recordReading(store, sanitizePollSnapshot(value, pollKey(body.provider, body.account)));
       } catch (error) {
-        console.error(`Capacity history was not recorded: ${(error as Error).message}`);
+        console.error(jobFailureLine({ provider: body.provider, account: body.account, step: "record capacity history", error }));
       }
     };
     const pathname = new URL(request.url).pathname;

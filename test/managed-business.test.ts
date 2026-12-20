@@ -21,12 +21,12 @@ import { writeSnapshot } from "../src/db";
 const configPath = process.env.SPENDWATCH_TEST_PG_CONFIG;
 const suite = configPath ? describe : describe.skip;
 
-function fixture<T>(run: (path: string) => T): { sqlite: T; postgres: T } {
+async function fixture<T>(run: (path: string) => T | Promise<T>): Promise<{ sqlite: T; postgres: T }> {
   const root = mkdtempSync(join(tmpdir(), "spendwatch-pg-parity-"));
   const prior = process.env.SPENDWATCH_MANAGED_DATABASE_CONFIG;
   delete process.env.SPENDWATCH_MANAGED_DATABASE_CONFIG;
   try {
-    const sqlite = run(join(root, "sqlite.db"));
+    const sqlite = await run(join(root, "sqlite.db"));
     const connection = JSON.parse(readFileSync(configPath!, "utf8")) as Record<string, string>;
     if (connection.host !== "127.0.0.1" || connection.port !== "15487" || connection.dbname !== "postgres") {
       throw new Error("Business tests require the owned loopback fixture");
@@ -40,7 +40,7 @@ function fixture<T>(run: (path: string) => T): { sqlite: T; postgres: T } {
       path, connection: { ...connection, dbname: name }, localFixture: true,
     }), { mode: 0o600 });
     process.env.SPENDWATCH_MANAGED_DATABASE_CONFIG = configuration;
-    return { sqlite, postgres: run(path) };
+    return { sqlite, postgres: await run(path) };
   } finally {
     if (prior === undefined) delete process.env.SPENDWATCH_MANAGED_DATABASE_CONFIG;
     else process.env.SPENDWATCH_MANAGED_DATABASE_CONFIG = prior;
@@ -48,8 +48,8 @@ function fixture<T>(run: (path: string) => T): { sqlite: T; postgres: T } {
 }
 
 suite("managed business behavior", () => {
-  test("batched history imports keep first samples, same-time windows and retries identical", () => {
-    const result = fixture((path) => {
+  test("batched history imports keep first samples, same-time windows and retries identical", async () => {
+    const result = await fixture(async (path) => {
       const input = path + ".history.jsonl";
       const sampledAt = "2026-08-09T20:00:00Z";
       const reset = "2026-08-10T01:00:00Z";
@@ -73,8 +73,8 @@ suite("managed business behavior", () => {
         })),
       ];
       writeFileSync(input, records.map((record) => JSON.stringify(record)).join("\n"));
-      const first = importCapacityHistory(path, [input]);
-      const second = importCapacityHistory(path, [input]);
+      const first = await importCapacityHistory(path, [input]);
+      const second = await importCapacityHistory(path, [input]);
       const db = new Database(path, { readonly: true });
       try {
         return {
@@ -102,8 +102,8 @@ suite("managed business behavior", () => {
     });
   });
 
-  test("batched burn reads preserve provider, account, window and device aggregation", () => {
-    const result = fixture((path) => {
+  test("batched burn reads preserve provider, account, window and device aggregation", async () => {
+    const result = await fixture(async (path) => {
       const now = Date.parse("2026-10-16T12:00:00Z");
       const accounts: CodexLimitAccount[] = ["codex", "claude"].flatMap((provider) =>
         ["WORK@example.com", "other@example.com"].map((email) => ({
@@ -145,8 +145,8 @@ suite("managed business behavior", () => {
     expect(result.postgres).toEqual(result.sqlite);
   });
 
-  test("a retained burn reader sees later commits and never owns its borrowed connection", () => {
-    const result = fixture((path) => {
+  test("a retained burn reader sees later commits and never owns its borrowed connection", async () => {
+    const result = await fixture(async (path) => {
       const now = Date.parse("2026-10-16T12:00:00Z");
       const account: CodexLimitAccount = {
         provider: "codex", email: "work@example.com", plan: "Pro", devices: ["fixture"],
@@ -171,8 +171,8 @@ suite("managed business behavior", () => {
     expect(result.postgres).toEqual(result.sqlite);
   });
 
-  test("keeps quota history, duplicates, paired forecast selection and aliases identical", () => {
-    const result = fixture((path) => {
+  test("keeps quota history, duplicates, paired forecast selection and aliases identical", async () => {
+    const result = await fixture(async (path) => {
       const reset = "2026-08-16T00:00:00Z";
       const writes = [];
       for (let index = 0; index < 4; index++) {
@@ -201,8 +201,8 @@ suite("managed business behavior", () => {
     expect(result.postgres).toEqual(result.sqlite);
   });
 
-  test("preserves shared reservations, stale completions and cooldowns after reconnect", () => {
-    const result = fixture((path) => {
+  test("preserves shared reservations, stale completions and cooldowns after reconnect", async () => {
+    const result = await fixture(async (path) => {
       const stores = [new CapacityPollStore(path), new CapacityPollStore(path)];
       try {
         const first = stores[0]!.claim("codex", "WORK@example.com", 0);
@@ -224,8 +224,8 @@ suite("managed business behavior", () => {
     expect(result.postgres).toEqual(result.sqlite);
   });
 
-  test("retains VAPID state and deduplicates threshold events without sending notifications", () => {
-    const result = fixture((path) => {
+  test("retains VAPID state and deduplicates threshold events without sending notifications", async () => {
+    const result = await fixture(async (path) => {
       const store = new PushStore(path);
       try {
         store.setConfig("vapid_private_key", "fixture-key");
@@ -248,8 +248,8 @@ suite("managed business behavior", () => {
     expect(result.postgres).toEqual(result.sqlite);
   });
 
-  test("keeps lexical values, nested rollback and SQL-looking data unchanged", () => {
-    const result = fixture((path) => {
+  test("keeps lexical values, nested rollback and SQL-looking data unchanged", async () => {
+    const result = await fixture(async (path) => {
       const db = new Database(path);
       try {
         db.exec("CREATE TABLE sample(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT,n INTEGER)");
@@ -268,8 +268,8 @@ suite("managed business behavior", () => {
     expect(result.postgres).toEqual(result.sqlite);
   });
 
-  test("keeps monthly and daily token high-water marks across resets and thinner rereads", () => {
-    const result = fixture((path) => {
+  test("keeps monthly and daily token high-water marks across resets and thinner rereads", async () => {
+    const result = await fixture(async (path) => {
       const now = Date.parse("2026-10-13T20:00:00Z");
       const report = (tokens: number, installationId: string): Report => ({
         source: "fixture:codex", installationId, period: monthPeriod("2026-10"),
@@ -288,8 +288,8 @@ suite("managed business behavior", () => {
     expect(result.postgres).toEqual(result.sqlite);
   });
 
-  test("a managed import retry cannot append a second normalized snapshot", () => {
-    const result = fixture((path) => {
+  test("a managed import retry cannot append a second normalized snapshot", async () => {
+    const result = await fixture(async (path) => {
       const opts = { generatedAt: 1000, days: 30, idempotencyKey: "a".repeat(64) };
       const first = writeSnapshot(path, [], opts);
       const second = writeSnapshot(path, [], { ...opts, generatedAt: 2000 });
@@ -302,8 +302,8 @@ suite("managed business behavior", () => {
     expect(result.sqlite.count).toBe(2); // The ordinary local CLI retains its append-only contract.
   });
 
-  test("batched normalized inserts retain every model and the final partial batch", () => {
-    const result = fixture((path) => {
+  test("batched normalized inserts retain every model and the final partial batch", async () => {
+    const result = await fixture(async (path) => {
       const models: Report["models"] = Array.from({ length: 350 }, (_, index) => ({
         model: "fixture-" + index, calls: 1, inTok: index, outTok: 1,
         cacheReadTok: 0, cacheWriteTok: 0, cost: 0,
@@ -321,8 +321,8 @@ suite("managed business behavior", () => {
     expect(result.postgres.written.rows).toBe(350);
   });
 
-  test("sample text containing NUL survives normalized storage and an aliased read", () => {
-    const result = fixture((path) => {
+  test("sample text containing NUL survives normalized storage and an aliased read", async () => {
+    const result = await fixture(async (path) => {
       const detail = "before\0after — Shëndetësi";
       const report: Report = {
         source: "fixture:codex", totalTokens: 100, totalCost: 0, apiCalls: 1, sessions: 1,

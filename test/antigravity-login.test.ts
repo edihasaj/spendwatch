@@ -223,7 +223,10 @@ describe("antigravity login: refusals leave the profile and its pin untouched", 
     const { env, agy, options } = setup({ mode: "silent" }, { timeoutMs: 300 });
     signedInProfile(env.base, EXPECTED);
     const error = await rejection(loginAntigravityProfile(options));
-    expect(error.message).toBe("the sign-in did not finish in time");
+    // The URL wait and the finish wait share one deadline. Which of them reaches it depends on how soon agy prints
+    // the URL, which a loaded machine can delay past a 300 ms budget. Both are a timeout; what this test pins is
+    // that the command gives up at the deadline, kills agy and leaves the profile alone.
+    expect(["the sign-in did not finish in time", "agy did not print a sign-in URL in time"]).toContain(error.message);
     expectSettled(agy);
     expect(readFileSync(profileFile(env.base), "utf8")).toBe(signInJson(EXPECTED, OLD_ACCESS));
   });
@@ -232,8 +235,12 @@ describe("antigravity login: refusals leave the profile and its pin untouched", 
     const { env, agy, options } = setup({ mode: "silent" }, { timeoutMs: 5_000 });
     signedInProfile(env.base, EXPECTED);
     const controller = new AbortController();
-    setTimeout(() => controller.abort(), 150);
-    const error = await rejection(loginAntigravityProfile({ ...options, signal: controller.signal }));
+    // Cancel once agy is actually waiting for the sign-in, not after a fixed delay that a loaded machine can overrun.
+    const running = rejection(loginAntigravityProfile({ ...options, signal: controller.signal }));
+    for (const deadline = Date.now() + 10_000; agy.children.length === 0 && Date.now() < deadline;) await Bun.sleep(5);
+    expect(agy.children).toHaveLength(1);
+    controller.abort();
+    const error = await running;
     expect(error.message).toBe("Sign-in cancelled");
     expectSettled(agy);
   });

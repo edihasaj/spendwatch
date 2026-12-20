@@ -82,8 +82,11 @@ only old in-memory summaries.
 Codex may retain immutable archived rollouts as `.jsonl.zst`. Spendwatch opens
 that native file without following links, checks it did not change while `zstd`
 decodes it, and validates a private immutable `.jsonl` snapshot before its
-normal parser and duplicate proof read it. A missing codec, malformed or
-truncated stream, source race or link fails collection visibly. The snapshot
+normal parser and duplicate proof read it. A missing codec, a cache that is not
+private and the cache limits fail collection visibly. One archive that is
+malformed, truncated, unreadable or a refused link is skipped instead: the export
+names it and its reason on stderr, counts it, and reads the rest; see
+`docs/codex-compressed-rollouts.md`. The snapshot
 retains the original `.jsonl` basename, so a live rollout moving to a compressed
 archive keeps its watch identity. Decoding is capped at 1 GiB per rollout and
 64 GiB across 10,000 private snapshots; reaching either limit fails visibly

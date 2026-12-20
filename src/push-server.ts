@@ -157,7 +157,7 @@ export function createCapacityMonitor(
       ...(decision.code ? { code: decision.code, error_code: decision.code } : {}),
     },
   ));
-  const log = options.log ?? ((line) => process.stderr.write(`${line}\n`));
+  const log = options.log ?? ((line) => process.stderr.write(`${new Date().toISOString()} ${line}\n`));
   let monitoring = false;
 
   const tick = async (): Promise<void> => {
