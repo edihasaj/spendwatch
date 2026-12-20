@@ -22,6 +22,7 @@ import { walkCodexJsonl } from "./scan";
 import { assertSafeCodexCompressedRollout, codexRolloutSnapshot } from "./codex-compressed-rollouts";
 import { collectCopilot, defaultCopilotRoots } from "./copilot";
 import { defaultMissionRoots, readMission } from "./mission";
+import { defaultOpencodeRoots, readOpencode } from "./opencode-usage";
 import { collectAutoreview } from "./autoreview";
 import { collectAppSpeech, defaultSpeechLedgerDir } from "./app-speech";
 import { GatewayIndex, type GatewayLedger } from "./gateway";
@@ -588,6 +589,16 @@ export function discover(opts: { sinceMs: number; project?: string; agents?: Set
     const present = roots.some((r) => existsSync(r.path));
     const unreadable = reads.some((read) => read.unreadable);
     out.push({ id: "mission", present, parseable: present, files: reads.flatMap((read) => read.files),
+      note: !present ? "not installed" : unreadable ? "store could not be read" : undefined });
+  }
+
+  // opencode keeps every session in one SQLite store; only calls to the self-hosted model are counted.
+  if (want("opencode")) {
+    const roots = cfg ? cfg.filter((r) => r.agent === "opencode") : defaultOpencodeRoots().map((path) => ({ agent: "opencode", path, account: undefined }));
+    const reads = roots.map((r) => readOpencode(r.path, opts.sinceMs, r.account, opts.project));
+    const present = roots.some((r) => existsSync(r.path));
+    const unreadable = reads.some((read) => read.unreadable);
+    out.push({ id: "opencode", present, parseable: present, files: reads.flatMap((read) => read.files),
       note: !present ? "not installed" : unreadable ? "store could not be read" : undefined });
   }
 

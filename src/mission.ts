@@ -33,7 +33,7 @@ function timeOf(raw: unknown): number {
  * immutable, which needs neither and writes nothing. A store whose `-wal` exists but cannot be opened is in use or
  * damaged, and throws.
  */
-function openStore(path: string): Database {
+export function openStore(path: string): Database {
   let db: Database | undefined;
   try {
     db = new Database(path, { readonly: true, create: false });
@@ -47,7 +47,7 @@ function openStore(path: string): Database {
   try { db.query("SELECT 1 FROM sqlite_master LIMIT 1").get(); return db; } catch (error) { db.close(); throw error; }
 }
 
-function columnsOf(db: Database, table: string): Set<string> {
+export function columnsOf(db: Database, table: string): Set<string> {
   return new Set(db.query<{ name: string }, []>(`PRAGMA table_info(${table})`).all().map((row) => row.name));
 }
 

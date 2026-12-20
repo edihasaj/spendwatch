@@ -238,7 +238,7 @@ options:
   --days N          rolling window of N days instead of a calendar month
   --month YYYY-MM   report one calendar month (default: the current month)
   --months N        also aggregate the previous N-1 months, for history backfill
-  --agent LIST      comma list: claude,codex,grok,pi,omp,copilot,mission,autoreview,gemini,threadvoice,wieldr (default all)
+  --agent LIST      comma list: claude,codex,grok,pi,omp,copilot,mission,opencode,autoreview,gemini,threadvoice,wieldr (default all)
   --account STR     filter by account substring (email/label)
   --account-group X group HTML accounts by service (default) or email
   --project STR     filter project by substring
@@ -279,6 +279,7 @@ sources:
   omp      ~/.omp/agent/sessions/*/*.jsonl       (oh-my-pi, token usage ✓)
   copilot  ~/.copilot/session-store.db           (token usage ✓)
   mission  ~/Projects/mission-runtime/.mission-runtime/authority.sqlite (usage rows ✓; $MISSION_RUNTIME_DB_PATH)
+  opencode ~/.local/share/opencode/opencode.db   (self-hosted model only, from 20 December 2026 ✓)
   autoreview  an agent-usage.v1 JSONL ledger          (only from an autoreview root of a config)
   threadvoice  a speech-usage.v1 JSONL ledger dir     (only from a threadvoice root of a config)
   wieldr     a speech-usage.v1 JSONL ledger dir       (only from a wieldr root of a config)

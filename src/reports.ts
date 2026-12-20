@@ -98,6 +98,7 @@ export function sourceLabel(source: string): string {
     omp: "oh-my-pi",
     copilot: "Copilot",
     mission: "Mission Runtime",
+    opencode: "opencode (local model)",
     autoreview: "AutoReview",
     gemini: "Gemini",
     threadvoice: "Threadvoice",
