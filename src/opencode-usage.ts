@@ -12,7 +12,9 @@ import { projectFromCwd } from "./projects";
 import type { SourceFile } from "./sources";
 
 /** The self-hosted and the OpenRouter provider in `manager/configs/t3code/opencode-providers.json`. */
-const LOCAL_PROVIDER = "qwen-local";
+const LOCAL_PROVIDERS = new Set(["dgx-spark", "qwen-local"]);
+/** The self-hosted provider's id until 20 December 2026. Its sessions keep the key they were first counted under. */
+const FIRST_LOCAL_PROVIDER = "qwen-local";
 const OPENROUTER_PROVIDERS = new Set(["or", "openrouter"]);
 /**
  * Both Sparks served Muse from this moment, but clients asked for it by the earlier id until they learned the new one,
@@ -38,7 +40,7 @@ function servedModel(row: CallRow): string | undefined {
 }
 
 function accountOf(provider: string): string {
-  if (provider === LOCAL_PROVIDER) return LOCAL_QWEN_ACCOUNT;
+  if (LOCAL_PROVIDERS.has(provider)) return LOCAL_QWEN_ACCOUNT;
   return OPENROUTER_PROVIDERS.has(provider) ? "Unknown OpenRouter account" : provider;
 }
 
@@ -63,7 +65,7 @@ function sessionEvents(path: string, session: string, provider: string, project:
         // opencode stores the uncached input, and the reasoning tokens beside the rest of the output.
         usage: { input: count(row.input), output: count(row.output) + count(row.reasoning), cacheRead: count(row.read), cache5m: count(row.write), cache1h: 0 },
         // The self-hosted model costs nothing, so its value stays the estimate every other source gives it.
-        ...(provider !== LOCAL_PROVIDER && count(row.cost) ? { costUsd: count(row.cost) } : {}),
+        ...(!LOCAL_PROVIDERS.has(provider) && count(row.cost) ? { costUsd: count(row.cost) } : {}),
         sidechain: false, ts: row.ts,
       });
     }
@@ -90,7 +92,7 @@ export function readOpencode(path: string, sinceMs: number, account?: string, pr
       const name = row.directory ? projectFromCwd(row.directory) : "?";
       if (!inProject(name, project)) return [];
       return [{
-        path, key: `opencode:${row.id}${row.provider === LOCAL_PROVIDER ? "" : `:${row.provider}`}`, project: name, source: "opencode",
+        path, key: `opencode:${row.id}${row.provider === FIRST_LOCAL_PROVIDER ? "" : `:${row.provider}`}`, project: name, source: "opencode",
         account: account ?? accountOf(row.provider),
         parse: () => [], ctx: null,
         // A running session grows, so each read gives all its calls again and replaces the last read.

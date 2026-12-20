@@ -45,6 +45,17 @@ test("counts finished calls under the model id that was recorded, with each prov
   expect(JSON.stringify(read.files[0]!.snapshot!())).not.toContain("private answer");
 });
 
+test("counts the renamed local provider in the same account, beside the calls made under its first id", () => {
+  const s = store();
+  s.session("ses_a", START);
+  s.call("m1", "ses_a", START + 1);
+  s.call("m2", "ses_a", START + 2, { model: { id: "muse-glimmer-1.5", providerID: "dgx-spark" }, cost: 0.5 });
+  const read = readOpencode(s.path, 0);
+  expect(read.files.map((file) => [file.key, file.account])).toEqual([["opencode:ses_a:dgx-spark", "Local Qwen"], ["opencode:ses_a", "Local Qwen"]]);
+  // Its value stays the estimate, whatever cost opencode stored.
+  expect(calls(read).map((event) => [event.requestId, event.costUsd])).toEqual([["m2", undefined], ["m1", undefined]]);
+});
+
 test("reads only the calls inside the report's window", () => {
   const s = store();
   s.session("ses_a", START);
