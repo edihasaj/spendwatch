@@ -1,6 +1,13 @@
 # Changelog
 
 ## Unreleased
+- Count agents and scripts that leave no session files from `agent-usage.v1` ledgers in `~/.local/state/spendwatch/usage`:
+  Mission Runtime when its store is PostgreSQL, Probeport, Azure OpenAI, Oktapod, direct API scripts, and what OpenRouter
+  billed without a recorded caller. AutoReview's ledger is now read from its default place. See `docs/usage-ledgers.md`.
+- Price those records at the standard rates. They sum many requests, so the long-context rates were applied by mistake
+  to Mission Runtime and AutoReview records. Months already stored keep their cost.
+- Count opencode calls to every provider, not only to the self-hosted model, and read the sessions in Wieldr's own
+  Codex homes.
 - Treat a managed writer lock held by another process (`55P03`) as temporary for every CLI command, as the capacity
   monitor already does: the command prints one retry line and exits 69 instead of reporting a crash (SPENDWATCH-3).
   Reports for real CLI failures now carry the failure category and the exact SQLSTATE or errno name.

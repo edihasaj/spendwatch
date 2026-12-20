@@ -26,18 +26,22 @@ function store(): { path: string; db: Database; session: (id: string, created: n
 const calls = (read: ReturnType<typeof readOpencode>): Array<Extract<Event, { t: "api" }>> =>
   read.files.flatMap((file) => [...file.snapshot!()!.events].filter((event): event is Extract<Event, { t: "api" }> => event.t === "api"));
 
-test("counts finished calls to the self-hosted model under the id that was recorded, and nothing else", () => {
+test("counts finished calls under the model id that was recorded, with each provider's calls in its own account", () => {
   const s = store();
   s.session("ses_a", START);
   s.call("m1", "ses_a", START + 1);
   s.call("m2", "ses_a", START + 2, { model: { id: "qwen3.8-flash-next", providerID: "qwen-local" } });
-  s.call("paid", "ses_a", START + 3, { model: { id: "deepseek/deepseek-v4.1-flash", providerID: "or" } });
+  s.call("paid", "ses_a", START + 3, { model: { id: "deepseek/deepseek-v4.1-flash", providerID: "or" }, cost: 0.0004 });
   s.call("running", "ses_a", START + 4, { tokens: undefined });
   s.call("prompt", "ses_a", START + 5, {}, "user");
   const read = readOpencode(s.path, 0);
-  expect(read.files.map((file) => [file.key, file.source, file.account])).toEqual([["opencode:ses_a", "opencode", "Local Qwen"]]);
-  expect(calls(read).map((event) => [event.requestId, event.model])).toEqual([["m1", "muse-glimmer-1.5"], ["m2", "qwen3.8-flash-next"]]);
-  expect(calls(read)[0]!.usage).toEqual({ input: 100, output: 25, cacheRead: 1000, cache5m: 0, cache1h: 0 });
+  expect(read.files.map((file) => [file.key, file.source, file.account])).toEqual([
+    ["opencode:ses_a:or", "opencode", "Unknown OpenRouter account"], ["opencode:ses_a", "opencode", "Local Qwen"],
+  ]);
+  expect(calls(read).map((event) => [event.requestId, event.model, event.costUsd])).toEqual([
+    ["paid", "deepseek/deepseek-v4.1-flash", 0.0004], ["m1", "muse-glimmer-1.5", undefined], ["m2", "qwen3.8-flash-next", undefined],
+  ]);
+  expect(calls(read)[1]!.usage).toEqual({ input: 100, output: 25, cacheRead: 1000, cache5m: 0, cache1h: 0 });
   expect(JSON.stringify(read.files[0]!.snapshot!())).not.toContain("private answer");
 });
 

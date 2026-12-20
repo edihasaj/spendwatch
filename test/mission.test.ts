@@ -98,7 +98,8 @@ describe('Mission Runtime usage rows', () => {
     put(db, `usage:${ATTEMPT}`, record);
     const files = collectMission(path, 0);
     expect(files).toHaveLength(1);
-    expect(apis(files[0]!.snapshot()!.events)[0]!.costUsd).toBeUndefined();
+    // A negative cost is no cost, so the entry is priced from its tokens: 103 plain, 272,569 read and 602,355 written.
+    expect(apis(files[0]!.snapshot()!.events)[0]!.costUsd).toBeCloseTo((108 * 3 + 272569 * 0.3 + 602355 * 3.75 + 43347 * 15) / 1e6, 2);
     db.close();
   });
 

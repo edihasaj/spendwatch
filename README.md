@@ -612,9 +612,10 @@ service account across machines. Filter with `--account <substr>`.
 | Codex CLI   | `~/.codex/sessions/**/rollout-*.jsonl`, plus `~/.codex*/archived_sessions` | ✓ |
 | Grok CLI    | `~/.grok/sessions/**/updates.jsonl` | ✓ |
 | Copilot CLI | `~/.copilot/session-store.db` | ✓ per-request token usage and reported AI-credit value |
-| Mission Runtime | `~/Projects/mission-runtime/.mission-runtime/authority.sqlite` (or `$MISSION_RUNTIME_DB_PATH`) | ✓ per attempt and model, from its own usage records |
-| opencode | `~/.local/share/opencode/opencode.db` (or under `$XDG_DATA_HOME`, or an `opencode` config root) | ✓ per call to the self-hosted model |
-| AutoReview | a job-ledger JSONL named by an `autoreview` config root | ✓ per attempt and model, from its own usage records |
+| Mission Runtime | its usage ledger, else `~/Projects/mission-runtime/.mission-runtime/authority.sqlite` (or `$MISSION_RUNTIME_DB_PATH`) | ✓ per attempt and model, from its own usage records |
+| opencode | `~/.local/share/opencode/opencode.db` (or under `$XDG_DATA_HOME`, or an `opencode` config root) | ✓ per call |
+| AutoReview | `~/.autoreview/usage/cloudflare-jobs.jsonl` (or an `autoreview` config root) | ✓ per attempt and model, from its own usage records |
+| Probeport, Azure OpenAI, Oktapod, OpenRouter, direct API scripts | usage ledgers in `~/.local/state/spendwatch/usage`, see `docs/usage-ledgers.md` | ✓ per attempt, or per day and model |
 | Threadvoice | monthly `speech-usage-*.jsonl` ledgers in `~/Library/Application Support/Threadvoice/usage` (or a `threadvoice` config root) | ✓ per call, priced from a dated speech price table |
 | Wieldr | monthly `speech-usage-*.jsonl` ledgers in `~/.local/state/mission-runtime/speech-usage` (or a `wieldr` config root) | ✓ per call, priced from a dated speech price table |
 | Gemini CLI  | `~/.gemini/tmp/*/chats/session-*.jsonl` and their subagent transcripts, plus gateway `gemini-subscription` rows | ✓ (list-price estimate) |
@@ -635,10 +636,10 @@ is deduped against it). A subscription is not billed per token, so Gemini
 cost is an estimate at Google's current list rates; `docs/gemini.md` covers
 the record format, the `geminiHome` key and the account naming.
 
-opencode runs the self-hosted model for T3 Code and routed. Spendwatch reads its
-SQLite store in read-only mode and takes only token counts, times, the model id
-and the folder of each call, never text. Calls that opencode makes to paid
-providers are not counted.
+opencode runs the self-hosted model and OpenRouter models for T3 Code and routed.
+Spendwatch reads its SQLite store in read-only mode and takes only token counts,
+costs, times, the model and provider ids and the folder of each call, never text.
+Each provider's calls are in their own account.
 
 Mission Runtime and AutoReview leave no transcripts, so Spendwatch reads the
 `agent-usage.v1` records they write about their own usage. Mission Runtime is
@@ -651,16 +652,19 @@ Runtime has closed cleanly has no `-wal` file, so it is opened as immutable,
 which writes nothing. A Mission Runtime record is dated at the run's start
 (`mission_runs.created_at`, else the row's last update), so an attempt that runs
 past the 1st stays in one month; the `--days` and `--month` windows still select
-rows by their last update. AutoReview
-has no default location: add a root such as
+rows by their last update. Where Mission Runtime keeps its store in PostgreSQL,
+a collector writes the same records to the ledger `mission.jsonl`, which then
+stands for the SQLite store. The other ledgers and the format are described in
+`docs/usage-ledgers.md`; a config root such as
 `{ "agent": "autoreview", "path": "~/autoreview/jobs.jsonl", "account": "ci" }`
-that points at its JSONL job ledger, where a later line for an attempt replaces
-the earlier ones. `--agent autoreview` without such a root says what is missing. A record is cumulative for its attempt, so each attempt and
-model is one "call" in a report, not one per turn (an AutoReview record is
+names another file, and a later line for an attempt replaces the earlier ones.
+A record is cumulative for its attempt, so each attempt and
+model is one "call" in a report, not one per turn (a record without a start time is
 dated at its last update). Input is gross in the record; Spendwatch bills the cached
-and cache-write tokens apart from the rest, and uses the reported cost when the
-record has one. Without an `account` in the config, the account is the
-entry's provider.
+and cache-write tokens apart from the rest at the model's standard rates, and uses
+the reported cost when the record has one (from the Claude CLI only for Claude
+models). Without an `account` in the config, the account is the
+entry's provider, or the self-hosted account for the self-hosted model.
 
 Threadvoice and the Wieldr server likewise leave no transcripts: each appends a
 `speech-usage.v1` JSONL ledger per month about the speech calls it paid for, and

@@ -189,8 +189,7 @@ export function usagePriceFor(model: string | undefined, u: Usage, provider?: st
     : base;
 }
 
-export function usageCost(model: string | undefined, u: Usage, provider?: string, timestamp?: PriceTimestamp): number {
-  const p = usagePriceFor(model, u, provider, timestamp);
+function costAt(p: ModelPrice, u: Usage): number {
   return (
     (u.input * p.input +
       u.output * p.output +
@@ -199,6 +198,19 @@ export function usageCost(model: string | undefined, u: Usage, provider?: string
       u.cache1h * (p.cacheWrite1h ?? 2 * p.input)) /
     1e6
   );
+}
+
+export function usageCost(model: string | undefined, u: Usage, provider?: string, timestamp?: PriceTimestamp): number {
+  return costAt(usagePriceFor(model, u, provider, timestamp), u);
+}
+
+/**
+ * The cost of a total that sums many requests, at the model's standard rates. The long-context rates depend on the size
+ * of one request, which such a total does not tell. Undefined when the model has no price.
+ */
+export function summedUsageCost(model: string | undefined, u: Usage, timestamp?: PriceTimestamp): number | undefined {
+  const price = priceFor(model, undefined, timestamp);
+  return price.unknown || !(price.input || price.output) ? undefined : costAt(price, u);
 }
 
 // Rough chars→tokens for tool args/results (not billed directly; they enter

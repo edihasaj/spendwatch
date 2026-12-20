@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { collectAutoreview } from '../src/autoreview';
+import { collectUsageLedger } from '../src/usage-ledger';
+
+const collectAutoreview = (path: string, sinceMs: number, account?: string, filter?: string) => collectUsageLedger(path, 'autoreview', sinceMs, account, filter);
 import { Aggregator } from '../src/aggregate';
 import { IncrementalReader } from '../src/scan';
 import { usageRecord } from './agent-usage-fixture';

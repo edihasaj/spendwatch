@@ -23,7 +23,7 @@ import { assertSafeCodexCompressedRollout, codexRolloutSnapshot } from "./codex-
 import { collectCopilot, defaultCopilotRoots } from "./copilot";
 import { defaultMissionRoots, readMission } from "./mission";
 import { defaultOpencodeRoots, readOpencode } from "./opencode-usage";
-import { collectAutoreview } from "./autoreview";
+import { LEDGER_SOURCES, collectUsageLedger, defaultUsageLedger } from "./usage-ledger";
 import { collectAppSpeech, defaultSpeechLedgerDir } from "./app-speech";
 import { GatewayIndex, type GatewayLedger } from "./gateway";
 import { collectClaudeSourceFiles } from "./claude-source-files";
@@ -354,8 +354,12 @@ export function defaultCodexRoots(home = homedir()): RootCfg[] {
   // A worker refresh may retain only archived rollouts for an older generation.
   // Those homes have no live `sessions` directory, so add them separately.
   const qwenArchived = defaultLocalQwenRoots(home, "archived_sessions").map((root) => ({ agent: "codex", ...root }));
+  // Wieldr's own agent homes. Its missions leave no session file there, so these are sessions nothing else records.
+  const agents = join(home, ".config", "mission-runtime", "agents");
+  const wieldr = safeReaddir(agents).filter((name) => name.startsWith("codex-")).sort()
+    .flatMap((name) => ["sessions", "archived_sessions"].map((leaf) => ({ agent: "codex", path: join(agents, name, leaf) })));
   const seen = new Set<string>();
-  return [...live, ...codexArchived, ...qwenArchived]
+  return [...live, ...codexArchived, ...qwenArchived, ...wieldr]
     .filter((root) => {
       if (!existsSync(root.path)) return false;
       const canonical = realpathKey(root.path);
@@ -582,17 +586,22 @@ export function discover(opts: { sinceMs: number; project?: string; agents?: Set
       note: present && !all.length ? "no readable per-request usage for this period" : undefined });
   }
 
-  // Mission Runtime keeps each attempt's own usage record in its authority SQLite store.
+  // Mission Runtime keeps each attempt's own usage record in its authority store. Where that is PostgreSQL, the
+  // collector writes the records to a ledger, which then stands for the SQLite store it was moved from.
   if (want("mission")) {
-    const roots = cfg ? cfg.filter((r) => r.agent === "mission") : defaultMissionRoots().map((path) => ({ agent: "mission", path, account: undefined }));
-    const reads = roots.map((r) => readMission(r.path, opts.sinceMs, r.account, opts.project));
+    const exported = defaultUsageLedger("mission");
+    const roots: RootCfg[] = cfg ? cfg.filter((r) => r.agent === "mission")
+      : (existsSync(exported) ? [exported] : defaultMissionRoots()).map((path) => ({ agent: "mission", path, account: undefined }));
+    const reads = roots.map((r) => r.path.endsWith(".jsonl")
+      ? { files: collectUsageLedger(r.path, "mission", opts.sinceMs, r.account, opts.project), unreadable: false }
+      : readMission(r.path, opts.sinceMs, r.account, opts.project));
     const present = roots.some((r) => existsSync(r.path));
     const unreadable = reads.some((read) => read.unreadable);
     out.push({ id: "mission", present, parseable: present, files: reads.flatMap((read) => read.files),
       note: !present ? "not installed" : unreadable ? "store could not be read" : undefined });
   }
 
-  // opencode keeps every session in one SQLite store; only calls to the self-hosted model are counted.
+  // opencode keeps every session in one SQLite store, with the tokens of each call.
   if (want("opencode")) {
     const roots = cfg ? cfg.filter((r) => r.agent === "opencode") : defaultOpencodeRoots().map((path) => ({ agent: "opencode", path, account: undefined }));
     const reads = roots.map((r) => readOpencode(r.path, opts.sinceMs, r.account, opts.project));
@@ -602,16 +611,19 @@ export function discover(opts: { sinceMs: number; project?: string; agents?: Set
       note: !present ? "not installed" : unreadable ? "store could not be read" : undefined });
   }
 
-  // AutoReview's Cloudflare job ledger has no default location: only a config root enables it. Asked for by name
-  // without one, it says what is missing instead of vanishing from the report.
-  if (want("autoreview")) {
-    const roots: RootCfg[] = cfg ? cfg.filter((r) => r.agent === "autoreview") : [];
+  // Agents and scripts without transcripts, each with its own ledger. One that is missing is left out of a default
+  // report; asked for by name it says so instead of vanishing.
+  for (const agent of LEDGER_SOURCES) {
+    if (!want(agent)) continue;
+    const path = cfg ? undefined : defaultUsageLedger(agent);
+    const roots: RootCfg[] = cfg ? cfg.filter((r) => r.agent === agent)
+      : path && (existsSync(path) || opts.agents?.has(agent)) ? [{ agent, path, account: undefined }] : [];
     if (roots.length > 0) {
-      const files = roots.flatMap((r) => collectAutoreview(r.path, opts.sinceMs, r.account, opts.project));
+      const files = roots.flatMap((r) => collectUsageLedger(r.path, agent, opts.sinceMs, r.account, opts.project));
       const present = roots.some((r) => existsSync(r.path));
-      out.push({ id: "autoreview", present, parseable: present, note: present ? undefined : "ledger file not found", files });
-    } else if (opts.agents?.has("autoreview")) {
-      out.push({ id: "autoreview", present: false, parseable: false, note: "needs an autoreview root in the config", files: [] });
+      out.push({ id: agent, present, parseable: present, note: present ? undefined : "ledger file not found", files });
+    } else if (opts.agents?.has(agent)) {
+      out.push({ id: agent, present: false, parseable: false, note: `needs an ${agent} root in the config`, files: [] });
     }
   }
 

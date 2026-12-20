@@ -1,6 +1,9 @@
 // Reads the `agent-usage.v1` record an agent writes about its own usage, for agents that leave no transcripts
-// (Mission Runtime, AutoReview). A record is cumulative for one attempt and holds one entry per driver and model.
+// (Mission Runtime, AutoReview, Probeport, direct API scripts). A record is cumulative for one attempt and holds one
+// entry per driver and model.
+import { LOCAL_QWEN_ACCOUNT, isLocalQwenModel } from "./local-qwen-model";
 import type { Event } from "./parse";
+import { summedUsageCost } from "./pricing";
 
 export interface AgentUsageEntry {
   input_tokens?: unknown;
@@ -20,6 +23,8 @@ export interface AgentUsageRecord {
   usage_version: "agent-usage.v1";
   attempt_id: string;
   updated_at?: unknown;
+  /** When the attempt began. A record that has it is dated there, so an attempt that runs past the 1st stays in one month. */
+  started_at?: unknown;
   project?: unknown;
   entries: AgentUsageEntry[];
 }
@@ -59,6 +64,17 @@ export function asUsageRecord(value: unknown): AgentUsageRecord | undefined {
 }
 
 /**
+ * What an entry cost. Only the Claude CLI reports a cost, and it prices a model it does not know (one behind a gateway)
+ * as if it were Claude, so the reported figure stands for Claude models alone. The rest is priced from the tokens.
+ */
+function entryCost(entry: AgentUsageEntry, usage: { input: number; output: number; cacheRead: number; cache5m: number; cache1h: number }, ts: number): number | undefined {
+  const model = text(entry.model), reported = entry.cost_usd_micros;
+  const foreign = /claude/i.test(text(entry.driver_id)) && !/claude/i.test(model);
+  if (!foreign && typeof reported === "number" && Number.isFinite(reported) && reported >= 0) return reported / 1e6;
+  return summedUsageCost(model, usage, ts);
+}
+
+/**
  * The events of each billable entry of a record, billed at `ts` under `project`. `input_tokens` is gross (it holds the
  * cached and cache-write tokens), so the uncached input is what is left of it. An entry that reports no tokens is
  * skipped, and a malformed record gives nothing; this never throws.
@@ -78,14 +94,13 @@ export function usageEvents(record: unknown, ctx: { ts: number; project: string 
     seen.set(name, times);
     const id = times > 1 ? `${name}#${times}` : name;
     const sessionId = parsed.attempt_id;
-    const cost = entry.cost_usd_micros;
+    const usage = { input: Math.max(0, input - cached - cacheWrite), output, cacheRead: cached, cache5m: cacheWrite, cache1h: 0 };
     out.push({
       entry, index, id,
       events: [
         { t: "meta", sessionId, project: ctx.project, ts: 0 },
         { t: "api", sessionId, requestId: `${sessionId}:${id}`, model: text(entry.model),
-          usage: { input: Math.max(0, input - cached - cacheWrite), output, cacheRead: cached, cache5m: cacheWrite, cache1h: 0 },
-          costUsd: typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? cost / 1e6 : undefined,
+          usage, costUsd: entryCost(entry, usage, ctx.ts),
           sidechain: false, ts: ctx.ts },
       ],
     });
@@ -93,8 +108,9 @@ export function usageEvents(record: unknown, ctx: { ts: number; project: string 
   return out;
 }
 
-/** The account an entry belongs to: the one a config names, else the provider it ran on. */
+/** The account an entry belongs to: the one a config names, else the self-hosted one, else the provider it ran on. */
 export function entryAccount(entry: AgentUsageEntry, account?: string): string {
+  if (account === undefined && isLocalQwenModel(entry.model)) return LOCAL_QWEN_ACCOUNT;
   return account ?? (typeof entry.provider_id === "string" && entry.provider_id ? entry.provider_id : "default");
 }
 
