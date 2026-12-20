@@ -14,6 +14,7 @@
 // and native SQLite never produces these errors at all, so both are unchanged.
 import { recordArchiveFailure } from "./archive-outage-gate";
 import { ManagedDatabaseError } from "./managed/libpq";
+import { classifyMonitorError } from "./monitor-failure-policy";
 import type { TelemetryOptions } from "./telemetry";
 
 /** EX_UNAVAILABLE: the archive was unreachable; a later scheduled run should retry. */
@@ -28,12 +29,18 @@ export const TEMPORARY_DATABASE_FAILURE_EXIT_CODE = 69;
 export const ARCHIVE_UNAVAILABLE_EVENT = "spendwatch.cli.archive-unavailable";
 
 /**
- * True only when the managed layer affirmed a brief archive outage. `transport` alone is
- * not enough: it also covers the connect-phase failures a wrong credential or a refused
- * SSL policy produces, and those are configuration errors that must keep paging.
+ * True only when the managed layer affirmed a brief archive outage, or another writer holds
+ * the lock this command needed. `transport` alone is not enough: it also covers the
+ * connect-phase failures a wrong credential or a refused SSL policy produces, and those are
+ * configuration errors that must keep paging.
+ *
+ * Contention uses the capacity monitor's own rule, so the same lock is never routine for the
+ * monitor and a crash for `spendwatch limits` (SPENDWATCH-3). PostgreSQL refuses the lock
+ * before the statement changes anything, so a later run can simply try again.
  */
 export function isTemporaryDatabaseFailure(error: unknown): error is ManagedDatabaseError {
-  return error instanceof ManagedDatabaseError && error.transient;
+  return error instanceof ManagedDatabaseError &&
+    (error.transient || classifyMonitorError(error).contention);
 }
 
 /** A five-character SQLSTATE is the only part of the error we are willing to print. */
@@ -96,6 +103,9 @@ export async function handleCliFailure(
     }
     return exitCode;
   }
-  await sink.report("spendwatch.cli.failure", error, { command });
+  // The message can carry paths and endpoints, so only the closed failure class and the exact
+  // SQLSTATE or errno name go out. Without them the report cannot be acted on.
+  const { category, code } = classifyMonitorError(error);
+  await sink.report("spendwatch.cli.failure", error, { command, category, code });
   return undefined;
 }

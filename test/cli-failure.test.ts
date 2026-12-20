@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ManagedDatabaseError, PgConnection, isRefusalDiagnostic } from "../src/managed/libpq";
+import { ManagedDatabaseError, ManagedWriterDeferredError, PgConnection, isRefusalDiagnostic } from "../src/managed/libpq";
 import { isDeadConnectionError } from "../src/push-store";
 import { monthPeriod } from "../src/periods";
 import {
@@ -107,17 +107,34 @@ describe("CLI failure boundary", () => {
   });
 
   test("everything the classification cannot affirm is still reported and rethrown", async () => {
-    for (const error of [
-      new ManagedDatabaseError("23505"),          // ordinary SQL error (constraint)
-      new ManagedDatabaseError("08001", true),    // wrong credential, refused SSL policy, bad host
-      new Error("bad input"),
-    ]) {
+    for (const [error, category, code] of [
+      [new ManagedDatabaseError("23505"), "managed-server", "23505"],             // constraint
+      [new ManagedDatabaseError("08001", true), "managed-transport", "08001"],    // bad credential, SSL or host
+      [new Error("bad input"), "error", undefined],
+    ] as const) {
       const { reports, stderr, sink } = sinks();
       expect(await handleCliFailure(error, ["report"], sink)).toBeUndefined();
       expect(reports.map((entry) => entry.event)).toEqual(["spendwatch.cli.failure"]);
-      expect(reports[0]!.tags).toEqual({ command: "report" });
+      // The class and exact code make the report actionable; the message never goes out.
+      expect(reports[0]!.tags).toEqual({ command: "report", category, code });
+      expect(JSON.stringify(reports[0]!.tags)).not.toContain("bad input");
       expect(reports[0]!.options).toBeUndefined();
       expect(stderr).toEqual([]);
+    }
+  });
+
+  // SPENDWATCH-3: another writer holding the lock is routine for the capacity monitor, so it
+  // must not be a crash report when `spendwatch limits` meets the same lock.
+  test("a lock held by another writer is retried later, not reported as a crash", async () => {
+    for (const error of [new ManagedWriterDeferredError(), new ManagedDatabaseError("55P03")]) {
+      const { reports, stderr, sink } = sinks();
+      const exit = await handleCliFailure(error, ["limits"],
+        { ...sink, shouldReportArchiveOutage: () => false });
+      expect(exit).toBe(TEMPORARY_DATABASE_FAILURE_EXIT_CODE);
+      expect(stderr).toEqual([
+        "spendwatch: archive database temporarily unavailable (55P03); retry later\n",
+      ]);
+      expect(reports).toEqual([]);
     }
   });
 

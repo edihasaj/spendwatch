@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Treat a managed writer lock held by another process (`55P03`) as temporary for every CLI command, as the capacity
+  monitor already does: the command prints one retry line and exits 69 instead of reporting a crash (SPENDWATCH-3).
+  Reports for real CLI failures now carry the failure category and the exact SQLSTATE or errno name.
 - Stop the capacity monitor's push-alert tick from taking the managed writer lock on every poll. Before, each tick
   rewrote every weekly account's state row under that lock, so any overlapping managed writer (such as a history
   import) made the tick fail with `capacity.observe.managed-writer-deferred` (`55P03`, SPENDWATCH-5). A tick now

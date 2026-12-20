@@ -170,6 +170,12 @@ a prolonged outage keeps reporting instead of going quiet. The count lives in
 `.archive-outage.json` under `SPENDWATCH_SERVER_ROOT`; without that variable
 there is nowhere to count, and every failure reports as before.
 
+A managed writer lock held by another process (`55P03`) takes the same path: the
+lock is refused before the command changes anything, so it prints the retry line
+and exits 69. The rule is the capacity monitor's own (`classifyMonitorError`).
+Every other failure reports `spendwatch.cli.failure` with a closed `category` and
+the exact SQLSTATE or errno name as `code`, never the message.
+
 That classification is affirmative and never the default, because
 `PQconnectPoll` reports every connect-phase failure the same generic way. A wrong
 credential, a missing password, a refused SSL policy, an unverified certificate
