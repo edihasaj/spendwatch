@@ -52,6 +52,25 @@ describe("local Qwen capacity", () => {
     expect(account.local).toMatchObject({ unlimited: true, ready: true, model: "qwen3.8-flash-next" });
   });
 
+  test("names the model served now, even while a machine on an older release still sends the old id", () => {
+    const served = (device: string, at: string, model: string) => {
+      const row = qwen(device, at, 1, 2, true);
+      return { ...row, local: { ...row.local, model } };
+    };
+    const [account] = normalizeCodexLimits([
+      served("studio", "2026-12-20T10:00:00Z", "muse-glimmer-1.5"),
+      served("work", "2026-12-20T10:04:00Z", "qwen3.8-flash-next"),
+    ]);
+    expect(account!.local?.model).toBe("muse-glimmer-1.5");
+    expect(account!.email).toBe("Local Qwen"); // the stored identity, so earlier history stays attached
+    expect(account!.spend).toMatchObject({ recentTokens: 2, monthTokens: 4 });
+    // After a real change back, the old reading ages out.
+    expect(normalizeCodexLimits([
+      served("studio", "2026-12-20T10:00:00Z", "muse-glimmer-1.5"),
+      served("work", "2026-12-20T10:20:00Z", "qwen3.8-flash-next"),
+    ])[0]!.local?.model).toBe("qwen3.8-flash-next");
+  });
+
   test("does not call partial or missing readiness available", () => {
     const unknown = normalizeCodexLimits([qwen("studio", "2026-10-19T10:05:00Z", 3, 4)]);
     expect(unknown[0]!.local?.ready).toBeUndefined();
@@ -71,11 +90,11 @@ describe("local Qwen capacity", () => {
     });
     const card = html.slice(html.indexOf('data-account-key="qwen:local qwen"'));
     const qwenCard = card.slice(0, card.indexOf("</article>"));
-    expect(qwenCard).toContain("Local Qwen");
+    expect(qwenCard).toContain("<h2>Local model</h2>");
+    expect(qwenCard).toContain("qwen3.8-flash-next");
     expect(qwenCard).toContain("Unlimited");
     expect(qwenCard).toContain("12.3K tokens");
     expect(qwenCard).toContain("67.9K tokens");
-    expect(qwenCard).not.toContain("qwen3.8-flash-next");
     expect(qwenCard).not.toContain("Availability unknown");
     expect(qwenCard).not.toContain("$0 provider fee");
     expect(qwenCard).not.toContain("studio");
@@ -83,7 +102,7 @@ describe("local Qwen capacity", () => {
     expect(qwenCard).not.toContain("progressbar");
     expect(qwenCard).not.toContain("Reset time");
     expect(renderLimitsText([account])).toContain(
-      "Qwen · Local Qwen\tUnlimited\tMeasured 24h 12.3K tokens\tMeasured 30d 67.9K tokens",
+      "Local · qwen3.8-flash-next\tUnlimited\tMeasured 24h 12.3K tokens\tMeasured 30d 67.9K tokens",
     );
   });
 

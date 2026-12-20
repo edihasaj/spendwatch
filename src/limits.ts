@@ -979,9 +979,11 @@ function quotaWindowLayout(provider: CapacityProvider, limits: string): string {
 
 function accountCard(account: CodexLimitAccount, index: number, nowMs: number, plans: AccountUtilizationPlan[] = [], newRow = false): string {
   const accountKey = `${account.provider}:${account.email.toLowerCase()}`;
-  const name = account.name ?? (account.provider === "qwen" ? "Local Qwen" : account.provider === "lokai" ? account.email : providerLabel(account.provider));
+  // "Local Qwen" is the stored identity of the self-hosted account; readers see the model that runs now.
+  const local = account.provider === "qwen" ? account.local?.model : undefined;
+  const name = local ? "Local model" : account.name ?? (account.provider === "qwen" ? "Local Qwen" : account.provider === "lokai" ? account.email : providerLabel(account.provider));
   const provider = providerLabel(account.provider);
-  const showProvider = !name.toLowerCase().includes(provider.toLowerCase());
+  const showProvider = !local && !name.toLowerCase().includes(provider.toLowerCase());
   const credits = creditLines(account, nowMs)
     .map((line) => `<span class="credits" title="${esc(line.title)}">${esc(line.text)}</span>`)
     .join("");
@@ -989,7 +991,7 @@ function accountCard(account: CodexLimitAccount, index: number, nowMs: number, p
   const layout = quotaWindowLayout(account.provider, limits);
   return `<article class="account-card provider-${account.provider}${layout}${newRow ? " row-start" : ""}" data-account-key="${esc(accountKey)}" tabindex="-1" aria-label="${esc(name)}" style="--delay:${index * 60}ms;--accent:${providerAccent(account.provider)}">
     <header class="account-head">
-      <div class="identity">${showProvider ? `<span class="provider-label">${provider}</span>` : ""}<h2>${esc(name)}</h2>${name === account.email ? "" : `<span class="account-email">${esc(account.email)}</span>`}</div>
+      <div class="identity">${showProvider ? `<span class="provider-label">${provider}</span>` : ""}<h2>${esc(name)}</h2>${name === account.email ? "" : `<span class="account-email">${esc(local ?? account.email)}</span>`}</div>
       <div class="account-meta"><strong>${esc(account.plan)}</strong><span class="updated" data-captured="${esc(account.updatedAt ?? "")}" title="Provider capture time">${account.updatedAt ? "Captured recently" : "Capture time unavailable"}</span></div>
     </header>
     <div class="account-credits">${credits}</div>
@@ -1030,7 +1032,7 @@ export function renderLimitsText(accounts: CodexLimitAccount[], nowMs = Date.now
       const farmText = farmSummaryText
         ? `\tFarm ${farmSummaryText}${farmFresh(farm!, nowMs) ? "" : " (not current)"}`
         : "";
-      return `Qwen · ${account.email}\tUnlimited\t${usage}${farmText}`;
+      return `Local · ${account.local.model}\tUnlimited\t${usage}${farmText}`;
     }
     if (account.route) {
       const balance = account.route.balances.map(formatBalance).join(" + ");

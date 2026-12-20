@@ -56,9 +56,9 @@ const PRICES: Array<[RegExp, ModelPrice]> = [
   [/deepseek-v4-pro/, { input: 0.435, output: 0.87, cachedInput: 0.003625 }],
   // Any other DeepSeek route name (for example the `or-deepseek` worker alias) is the paid Flash tier.
   [/deepseek/, { input: 0.14, output: 0.28, cachedInput: 0.0028 }],
-  // Self-hosted Qwen has no bill, but the owner wants the spend visible: it is priced as the
+  // The self-hosted model has no bill, but the owner wants the spend visible: it is priced as the
   // API-equivalent of a comparable hosted Flash model (DeepSeek V4 Flash rates). An estimate, not a charge.
-  [/qwen3\.8-flash-next/, { input: 0.14, output: 0.28, cachedInput: 0.0028 }],
+  [/qwen3\.8-flash-next|^(?:claude\/)?(?:qwen\/)?muse-glimmer-1\.5$/, { input: 0.14, output: 0.28, cachedInput: 0.0028 }],
   // Google (Gemini), Google's public Gemini API list prices at the Standard tier, per 1M tokens
   // (ai.google.dev/gemini-api/docs/pricing, read 21 November 2026; the retired endpoints and their
   // replacements from ai.google.dev/gemini-api/docs/deprecations, same date). A Google AI Ultra

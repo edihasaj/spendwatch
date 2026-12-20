@@ -104,6 +104,20 @@ describe("local capacity collection", () => {
     }
   });
 
+  test("counts usage under the current and the earlier local model id", async () => {
+    const reports = [report([
+      { model: "qwen3.8-flash-next", inTok: 10 }, { model: "muse-glimmer-1.5", inTok: 5, outTok: 1 },
+      { model: "codex/muse-glimmer-1.5", inTok: 2 }, { model: "meta/muse-glimmer-1.5", inTok: 999 },
+    ])];
+    expect(localQwenTokens(reports)).toBe(18);
+    const body = { models: [{ id: "muse-glimmer-1.5", max_concurrent_requests: 16 }, { id: "qwen3.8-flash-next", max_concurrent_requests: 16 }] };
+    const row = async (farmCapacity: () => Promise<unknown>) =>
+      ((await collectLocalCapacity(["qwen"], deps({ reports: () => reports, farmCapacity }))) as any[])[0];
+    expect((await row(async () => body)).local).toMatchObject({ model: "muse-glimmer-1.5", farm: { slots: 16 } });
+    expect((await row(async () => ({ models: [{ id: "next-model", max_concurrent_requests: 4 }] }))).local.model).toBe("next-model");
+    expect((await row(async () => { throw new Error("down"); })).local).toMatchObject({ model: "muse-glimmer-1.5" });
+  });
+
   test("parses a full farm reading", () => {
     expect(parseFarmCapacity({
       object: "inference_capacity", version: 1, observed_at: 1797330123, complete: true,

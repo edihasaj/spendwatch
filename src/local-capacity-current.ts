@@ -13,6 +13,7 @@ import { dirname, join } from "node:path";
 import type { Report } from "./aggregate";
 import { build, reportsFrom } from "./build";
 import type { LocalQwenFarm } from "./limits";
+import { CURRENT_LOCAL_MODEL, isLocalQwenModel } from "./local-qwen-model";
 import { rollingDays } from "./periods";
 
 export type LocalProvider = "qwen";
@@ -59,7 +60,6 @@ const FARM_TOKEN_FILE = ".local/state/dgx-qwen/token";
 /** The farm line is a bonus on the card, so the card never waits past this. */
 const FARM_TIMEOUT_MS = 5_000;
 const FARM_RESERVE_TIMEOUT_MS = 3_000;
-const LOCAL_QWEN_MODEL = "qwen3.8-flash-next";
 const QWEN_CONFIGS = [
   ".codex/spark-implementer.config.toml",
   "Library/Application Support/Claude-3p/qwen-worker/current/config.toml",
@@ -101,6 +101,13 @@ export function parseFarmCapacity(raw: unknown, observedAtFallback: string): Loc
     ...(streamTokensPerSecond !== undefined ? { streamTokensPerSecond } : {}),
     observedAt,
   };
+}
+
+/** The model the farm serves now: the first id it lists. Later ids are aliases kept for older clients. */
+export function servedModel(raw: unknown): string | undefined {
+  const models = (raw as { models?: unknown } | undefined)?.models;
+  const first = Array.isArray(models) ? models[0] as { id?: unknown } | undefined : undefined;
+  return text(first?.id) || undefined;
 }
 
 function fileCache(path: string): NonNullable<LocalCapacityDeps["cache"]> {
@@ -175,6 +182,9 @@ function isoSeconds(now: number): string {
   return new Date(now).toISOString();
 }
 
+/** One farm reply: its figures and the model it serves. Empty when it could not be read. */
+interface FarmReading { farm?: LocalQwenFarm; model?: string }
+
 /** What the cards need from one report window. */
 interface WindowTotals { qwenTokens: number }
 
@@ -183,8 +193,7 @@ export function localQwenTokens(reports: Report[]): number {
   let total = 0;
   for (const report of reports) {
     for (const row of report.models ?? []) {
-      const model = String(row.model ?? "").toLowerCase().replace(/^(codex|claude)\//, "");
-      if (model !== LOCAL_QWEN_MODEL && model !== `qwen/${LOCAL_QWEN_MODEL}`) continue;
+      if (!isLocalQwenModel(row.model)) continue;
       total += number(row.inTok) + number(row.outTok) + number(row.cacheReadTok) + number(row.cacheWriteTok);
     }
   }
@@ -237,21 +246,22 @@ function windowLoader(deps: LocalCapacityDeps): (days: number) => WindowTotals {
  * Any failure — no token file, network error, non-200, bad JSON — simply
  * leaves the farm figures off the card.
  */
-function farmLoader(deps: LocalCapacityDeps): () => Promise<LocalQwenFarm | undefined> {
-  let pending: Promise<LocalQwenFarm | undefined> | undefined;
+function farmLoader(deps: LocalCapacityDeps): () => Promise<FarmReading> {
+  let pending: Promise<FarmReading> | undefined;
   return () => {
     if (!pending) {
       pending = (async () => {
-        if (!deps.farmCapacity) return undefined;
+        if (!deps.farmCapacity) return {};
         let body: unknown;
-        try { body = await deps.farmCapacity(); } catch { return undefined; }
+        try { body = await deps.farmCapacity(); } catch { return {}; }
         const farm = parseFarmCapacity(body, isoSeconds(deps.now));
-        if (!farm) return undefined;
+        const model = servedModel(body);
+        if (!farm) return { model };
         // The routed scheduler starts workers only while the reserve slots stay
         // free. The note is optional; its failure must not lose the reading.
         let reserveSlots: number | undefined;
         try { reserveSlots = await deps.farmReserve?.(); } catch {}
-        return reserveSlots === undefined ? farm : { ...farm, reserveSlots };
+        return { model, farm: reserveSlots === undefined ? farm : { ...farm, reserveSlots } };
       })();
     }
     return pending;
@@ -261,7 +271,7 @@ function farmLoader(deps: LocalCapacityDeps): () => Promise<LocalQwenFarm | unde
 async function qwenRows(
   deps: LocalCapacityDeps,
   window: (days: number) => WindowTotals,
-  loadFarm: () => Promise<LocalQwenFarm | undefined>,
+  loadFarm: () => Promise<FarmReading>,
 ): Promise<unknown[]> {
   const configured = [...QWEN_CONFIGS.map((path) => `${deps.home}/${path}`), ...(deps.qwenConfig ? [deps.qwenConfig] : [])]
     .some((path) => deps.exists(path));
@@ -271,7 +281,7 @@ async function qwenRows(
   try { month = window(MONTH_DAYS).qwenTokens; } catch {}
   const observed = (recent ?? 0) > 0 || (month ?? 0) > 0;
   if (!configured && !observed) return [];
-  const farm = await loadFarm();
+  const { farm, model } = await loadFarm();
   const measured = recent !== undefined && month !== undefined;
   const detail = !measured ? "Self-hosted Qwen usage report unavailable on this machine."
     : observed ? "Self-hosted Qwen usage recorded on this machine." : "Self-hosted Qwen configured on this machine.";
@@ -279,7 +289,7 @@ async function qwenRows(
     provider: "qwen",
     account: "Local Qwen",
     usage: { accountEmail: "Local Qwen", loginMethod: "self-hosted", updatedAt: isoSeconds(deps.now) },
-    local: { unlimited: true, model: LOCAL_QWEN_MODEL, detail, ...(farm ? { farm } : {}) },
+    local: { unlimited: true, model: model ?? CURRENT_LOCAL_MODEL, detail, ...(farm ? { farm } : {}) },
     // Self-hosted tokens carry no money.
     ...(measured ? { spend: { recentUsd: 0, recentTokens: recent, recentHours: 24, monthUsd: 0, monthTokens: month, monthDays: MONTH_DAYS } } : {}),
   }];

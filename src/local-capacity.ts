@@ -38,7 +38,10 @@ interface LocalQwenSample {
   farm?: LocalQwenFarm;
 }
 
+/** Releases before 20 December 2026 always sent this id, whatever the farm served. */
 const DEFAULT_QWEN_MODEL = "qwen3.8-flash-next";
+/** Machines report every 5 minutes; within this window another machine's reading counts as current. */
+const MODEL_WINDOW_MS = 15 * 60_000;
 
 function finiteNonNegative(value: unknown): number | undefined {
   if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return undefined;
@@ -161,7 +164,11 @@ export function normalizeLocalQwenCapacity(input: unknown[]): CodexLimitAccount 
   const samples = [...newestByDevice.values()];
   if (!samples.length) return undefined;
 
-  const newest = [...samples].sort((a, b) => b.updatedAtMs - a.updatedAtMs || a.device.localeCompare(b.device))[0]!;
+  const byAge = [...samples].sort((a, b) => b.updatedAtMs - a.updatedAtMs || a.device.localeCompare(b.device));
+  const newest = byAge[0]!;
+  // One machine on an older release must not rename the card each time it reports.
+  const served = byAge.find((sample) => sample.model !== DEFAULT_QWEN_MODEL
+    && newest.updatedAtMs - sample.updatedAtMs < MODEL_WINDOW_MS) ?? newest;
   // The farm figures describe the shared router, not one machine, so the
   // merge keeps the single newest reading across all samples and never sums.
   let farm: LocalQwenFarm | undefined;
@@ -173,7 +180,7 @@ export function normalizeLocalQwenCapacity(input: unknown[]): CodexLimitAccount 
   const measured = samples.filter((sample): sample is LocalQwenSample & { spend: AgentSpendSummary } => Boolean(sample.spend));
   const local: LocalQwenCapacity = {
     unlimited: true,
-    model: newest.model,
+    model: served.model,
     ...(farm ? { farm } : {}),
     // Do not turn a partial/unknown check into "available". A true value
     // means every current caller sample explicitly observed readiness.

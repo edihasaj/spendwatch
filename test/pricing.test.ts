@@ -28,6 +28,15 @@ describe("model pricing", () => {
     expect(priceFor("claude-opus-5.5 (telemetry backfill)")).toMatchObject({ input: 5, output: 25 });
   });
 
+  test("prices the local model the same under its current and its earlier id", () => {
+    const usage = { input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000, cache5m: 0, cache1h: 0 };
+    const earlier = usageCost("qwen3.8-flash-next", usage);
+    expect(earlier).toBeCloseTo(0.14 + 0.28 + 0.0028, 6);
+    for (const prefix of ["", "qwen/", "claude/", "codex/"]) {
+      expect(usageCost(`${prefix}muse-glimmer-1.5`, usage)).toBe(usageCost(`${prefix}qwen3.8-flash-next`, usage));
+    }
+  });
+
   test("uses DeepSeek cache-hit pricing instead of a generic multiplier", () => {
     const cost = usageCost("deepseek-v4-flash", { input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000, cache5m: 0, cache1h: 0 });
     expect(cost).toBeCloseTo(0.14 + 0.28 + 0.0028, 8);

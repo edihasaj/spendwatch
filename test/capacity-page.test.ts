@@ -169,7 +169,7 @@ test("a newer authenticated coordinator snapshot overlays an existing account wi
   expect(html).toContain("<strong>70% left</strong>");
   expect(html).not.toContain("<strong>90% left</strong>");
   expect(html).toContain("Codex Secondary");
-  expect(html).toContain("Local Qwen");
+  expect(html).toContain("<h2>Local model</h2>");
   expect(JSON.parse(readFileSync(input, "utf8"))).toEqual(fileRows);
 });
 
@@ -201,7 +201,7 @@ test("old, future, invalid, and unknown coordinator rows never replace or create
   expect(html).not.toContain("<strong>10% left</strong>");
   expect(html).not.toContain("<strong>1% left</strong>");
   expect(html).not.toContain("unknown@example.com");
-  expect(html).toContain("Local Qwen");
+  expect(html).toContain("<h2>Local model</h2>");
 });
 
 test("a valid newer coordinator row repairs an existing account with no source timestamp", () => {
