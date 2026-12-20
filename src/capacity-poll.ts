@@ -1,4 +1,4 @@
-import { coordinatorTransaction, Database, isManagedDatabase } from "./database";
+import { coordinatorTransaction, Database } from "./database";
 import { mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -224,20 +224,13 @@ function parseSnapshot(text: string | null | undefined): PollSnapshot | undefine
   try { return JSON.parse(text) as PollSnapshot; } catch { return undefined; }
 }
 
-/** How long an accepted reading may wait for the managed archive's writer before its history row is skipped. */
-const MANAGED_HISTORY_LOCK_MS = 2_000;
-
 export class CapacityPollStore {
   readonly db: Database;
 
   constructor(path: string) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = new Database(path, { create: true });
-    // Coordinator writes have their own managed lock, so this budget is only spent by the capacity
-    // history row recorded after an accepted reading. The client gives up after ten seconds and the
-    // managed driver blocks the server while it waits, so that optional row may not wait as long.
-    const lockBudgetMs = isManagedDatabase(path) ? MANAGED_HISTORY_LOCK_MS : 10_000;
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=${lockBudgetMs};
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=10000;
       CREATE TABLE IF NOT EXISTS capacity_poll (
         account_key TEXT PRIMARY KEY, next_at INTEGER NOT NULL,
         lease TEXT NOT NULL, failures INTEGER NOT NULL DEFAULT 0, snapshot TEXT

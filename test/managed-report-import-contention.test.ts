@@ -107,7 +107,11 @@ suite("managed report import under capacity polling", () => {
         void exited.then(() => { done = true; });
         for (let index = 0; !done; index++) {
           try {
-            if (polls.claim("codex", `poll-${index}@example.com`).lease) answered++;
+            const { lease } = polls.claim("codex", `poll-${index}@example.com`);
+            // Polls have a lock of their own, so a second archive writer proves that each batch releases the archive's.
+            polls.db.exec("BEGIN");
+            polls.db.exec("COMMIT");
+            if (lease) answered++;
           } catch (error) {
             failures.push(error instanceof ManagedDatabaseError ? error.code : String(error));
           }

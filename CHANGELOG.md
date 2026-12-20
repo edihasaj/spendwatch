@@ -3,7 +3,8 @@
 ## Unreleased
 - Keep quota polls and sign-in states working while a large usage upload is written. Their tables now have their own
   managed lock; before, they waited for the archive's writer lock and were refused with `55P03` when an upload held it
-  for longer than ten seconds (SPENDWATCH-4). See `docs/managed-database.md`.
+  for longer than ten seconds (SPENDWATCH-4). The history row of a reading accepted meanwhile is kept in memory and
+  written once the archive is free, instead of stalling the server. See `docs/managed-database.md`.
 - Count agents and scripts that leave no session files from `agent-usage.v1` ledgers in `~/.local/state/spendwatch/usage`:
   Mission Runtime when its store is PostgreSQL, Probeport, Azure OpenAI, Oktapod, direct API scripts, and what OpenRouter
   billed without a recorded caller. AutoReview's ledger is now read from its default place. See `docs/usage-ledgers.md`.

@@ -94,7 +94,7 @@ const CAPACITY_HISTORY_INSERT = `
 const CAPACITY_HISTORY_VALUES = "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
 const CAPACITY_HISTORY_IMPORT_BATCH_SIZE = 250;
 // Eight 250-row statements per commit. The writer lock is held for a few dozen
-// round trips at most, so a poll waiting on it never reaches its 10 s budget.
+// round trips at most, so another archive writer never waits long for it.
 const CAPACITY_HISTORY_COMMIT_ROWS = 2_000;
 
 export interface CapacityHistoryPoint {
@@ -337,9 +337,9 @@ function normalizeHistoricalRecord(value: unknown): {
 /**
  * Imports recorded capacity history. A file is committed in chunks of about
  * CAPACITY_HISTORY_COMMIT_ROWS windows, not as one transaction. A managed writer
- * holds the shared writer lock for its whole transaction, and a capacity poll
- * that arrives meanwhile waits for it, so a file-long transaction made polls
- * fail with 55P03. Each chunk releases the lock when it commits. Source order is
+ * holds the shared writer lock for its whole transaction, and any other archive
+ * writer that arrives meanwhile waits for it, so a file-long transaction made
+ * them fail with 55P03. Each chunk releases the lock when it commits. Source order is
  * kept across chunks, so first-sample-wins still decides conflicts, and a retry of
  * an interrupted file converges because repeated samples are ignored.
  */

@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { freshSignInStates, recordSignInState } from "../src/antigravity-signin-store";
 import { CapacityPollStore, handleCapacityPoll } from "../src/capacity-poll";
 import { recordPollReading } from "../src/capacity-poll-history";
-import { Database } from "../src/database";
+import { coordinatorTransaction, Database } from "../src/database";
 import { ManagedDatabaseError, PgConnection } from "../src/managed/libpq";
 import { quoteIdentifier } from "../src/managed/sql-tokens";
 import { tempDir } from "./tmp";
@@ -81,6 +81,9 @@ suite("managed capacity poll under a large history import", () => {
           try {
             // Each poll reserves a new account, so every call is a real capacity_poll write.
             const claim = polls.claim("codex", `poll-${index}@example.com`);
+            // Polls have a lock of their own, so a second archive writer proves that each chunk releases the archive's.
+            polls.db.exec("BEGIN");
+            polls.db.exec("COMMIT");
             if (claim.lease) answered++;
           } catch (error) {
             failures.push(error instanceof ManagedDatabaseError ? error.code : String(error));
@@ -119,40 +122,61 @@ function heldAdvisoryLocks(connection: Record<string, string>): number {
 suite("managed coordinator writes while an archive upload holds the writer lock", () => {
   // `report --sqlite` writes a whole upload of months in one transaction, which took minutes in production
   // and refused every quota poll meanwhile (SPENDWATCH-4).
-  test("polls, published readings and sign-in states are stored, and only the history row is skipped", async () => {
+  test("a burst of readings is answered at once and reaches the history after the upload", async () => {
     await fixture(async (path, connection) => {
       const polls = new CapacityPollStore(path);
-      polls.db.exec(`PRAGMA busy_timeout=${POLL_LOCK_BUDGET_MS}`);
       const post = (action: string, body: unknown) => handleCapacityPoll(new Request(
         `http://127.0.0.1/api/capacity/poll/${action}`, { method: "POST", body: JSON.stringify(body) },
       ), polls, (store, snapshot) => recordPollReading(store.db, snapshot));
-      const historyRows = () => Number(polls.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM capacity_history").get()!.n);
-      const account = "upload@example.com", now = Date.now();
+      const history = () => polls.db.query<{ account: string }, []>(
+        "SELECT DISTINCT account FROM capacity_history ORDER BY account").all().map((row) => row.account);
+      const now = Date.now(), at = (offsetMs: number) => new Date(now + offsetMs).toISOString();
+      const publish = (account: string, offsetMs: number) =>
+        post("publish", { provider: "codex", account, snapshot: reading(account, at(offsetMs)) });
       // The first reading creates the history schema before the upload starts, as on the running server.
-      expect((await post("publish", { provider: "codex", account, snapshot: reading(account, new Date(now - 60_000).toISOString()) })).status).toBe(200);
-      const before = historyRows();
+      expect((await publish("before@example.com", -60_000)).status).toBe(200);
+      expect(history()).toEqual(["before@example.com"]);
+      const accounts = Array.from({ length: 25 }, (_, index) => `upload-${String(index).padStart(2, "0")}@example.com`);
       const upload = new Database(path);
       upload.exec("BEGIN");
+      const startedMs = performance.now();
       try {
-        const claim = await (await post("claim", { provider: "codex", account })).json() as { lease?: string };
-        expect(typeof claim.lease).toBe("string");
-        const completed = await post("complete", {
-          provider: "codex", account, lease: claim.lease, snapshot: reading(account, new Date(now).toISOString()),
-        });
-        expect([completed.status, await completed.json()]).toEqual([200, { ok: true }]);
+        const statuses = await Promise.all(accounts.map(async (account) => {
+          const claim = await (await post("claim", { provider: "codex", account })).json() as { lease?: string };
+          return (await post("complete", {
+            provider: "codex", account, lease: claim.lease, snapshot: reading(account, at(0)),
+          })).status;
+        }));
+        expect(statuses).toEqual(accounts.map(() => 200));
         recordSignInState(polls.db, {
-          provider: "gemini", device: "studio", profile: "secondary", account, state: "healthy",
-          checkedAt: new Date(now).toISOString(),
+          provider: "gemini", device: "studio", profile: "secondary", account: accounts[0], state: "healthy",
+          checkedAt: at(0),
         }, now);
         expect(freshSignInStates(polls.db, now)).toHaveLength(1);
-        expect(polls.cached("codex", account)?.usage?.updatedAt).toBe(new Date(now).toISOString());
-        expect(historyRows()).toBe(before);
+        // The store keeps its full ten-second lock budget here, so one single wait would already exceed this.
+        expect(performance.now() - startedMs).toBeLessThan(8_000);
+        expect(polls.cached("codex", accounts[0]!)?.usage?.updatedAt).toBe(at(0));
+        expect(history()).toEqual(["before@example.com"]);
       } finally { upload.exec("COMMIT"); upload.close(); }
-      // Each lock was released under its own key, so the next reading reaches the history again.
+      // Each lock was released under its own key, and the held readings follow in bounded batches.
       expect(heldAdvisoryLocks(connection)).toBe(0);
-      await post("publish", { provider: "codex", account, snapshot: reading(account, new Date(now + 60_000).toISOString()) });
-      expect(historyRows()).toBeGreaterThan(before);
+      await publish("after@example.com", 60_000);
+      expect(history()).toEqual(["before@example.com", ...accounts.slice(0, 20)].sort());
+      await publish("after@example.com", 120_000);
+      expect(history()).toEqual(["after@example.com", "before@example.com", ...accounts]);
       polls.close();
+    });
+  }, 60_000);
+
+  test("an archive write inside a coordinator transaction is refused", async () => {
+    await fixture(async (path, connection) => {
+      const db = new Database(path);
+      try {
+        expect(() => coordinatorTransaction(db, () => db.transaction(() => undefined)())).toThrow("different writer lock");
+        expect(heldAdvisoryLocks(connection)).toBe(0);
+        coordinatorTransaction(db, () => coordinatorTransaction(db, () => undefined));
+        expect(heldAdvisoryLocks(connection)).toBe(0);
+      } finally { db.close(); }
     });
   }, 60_000);
 

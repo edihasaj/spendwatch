@@ -257,8 +257,8 @@ Managed normalized report snapshots use a SHA-256 idempotency key. An explicit
 key or `SPENDWATCH_SNAPSHOT_ID` takes precedence; otherwise the writer derives
 one from the reports and run metadata. The writer reserves a `runs` row with
 `complete=0`, then commits each bounded leaf-table insert batch with its chunk
-marker. The shared writer lock is released after every batch, so capacity polls
-wait for at most one batch. A re-push with the same key resumes missing batches
+marker. The shared writer lock is released after every batch, so other archive
+writers wait for at most one batch. A re-push with the same key resumes missing batches
 without inserting duplicate rows, and the final receipt and `complete=1` update
 are committed together. Snapshot readers must filter `runs.complete=1` so an
 interrupted import is not treated as a finished run. The ordinary local SQLite
@@ -293,18 +293,19 @@ database or contact a quota provider.
 History imports send at most 250 window rows per parameterized insert, and they
 commit in chunks of about 2,000 window rows instead of one transaction per source
 file. A managed writer holds the shared writer lock for its whole transaction, and
-a capacity poll waits up to the 10-second lock timeout for that lock. One
-file-long transaction therefore made polls fail with `55P03` (the
-`managed-lock-contention` category), because a large uploaded history file can
-hold the lock for longer than that timeout. Each chunk now commits and releases
-the lock before the next chunk starts, so a poll waits for at most one chunk.
+another archive writer waits up to the 10-second lock timeout for that lock. One
+file-long transaction therefore made other writers (then including quota polls)
+fail with `55P03` (the `managed-lock-contention` category), because a large uploaded
+history file can hold the lock for longer than that timeout. Each chunk now commits
+and releases the lock before the next chunk starts, so a writer waits for at most one chunk.
 The existing sample keys, retention floor and first-sample-wins duplicate policy
 remain unchanged. A failure keeps the chunks that already committed. The collector
 touches a file's marker only after its import succeeds, so the next run reads the
 file again. Repeated samples are ignored, so the retry reaches the same history.
 A file that fits in one chunk still commits or rolls back as a unit.
 `test/managed-capacity-poll-contention.test.ts` runs a real history import beside
-a poll with a 500 ms lock budget, and it fails if a poll is rejected.
+polls and a second archive writer with a 500 ms lock budget, and it fails if either
+is rejected.
 
 The quota coordinator's own tables, `capacity_poll` and `antigravity_signin`, have
 a lock of their own since 20 December 2026. No archive writer touches them, yet
@@ -313,11 +314,13 @@ polls until that upload was split into chunks. `report --sqlite` still writes al
 months of an upload in one transaction, which can take minutes. Coordinator writes
 now go through `coordinatorTransaction` (`src/database.ts`) and only wait for each
 other. The two locks do not exclude each other, so such a transaction must not
-touch an archive table. The capacity history row that follows an accepted reading
-is an archive write: it waits at most two seconds for the writer lock and is
-skipped after that, because the managed driver blocks the server while it waits.
-The other descriptions of polls waiting for the writer lock in this document
-concern that history row.
+touch an archive table; a nested archive transaction inside it is refused. The
+capacity history row that follows an accepted reading is an archive write, but it
+never waits: the managed driver would block the whole server, and several readings
+in a row would outlast the client's ten seconds. A reading that meets a busy writer
+stays in memory (at most 500) and is written with the next accepted readings once the
+lock is free, 20 at a time. A restart or a lost connection in between loses the
+readings still waiting.
 
 When normalized source-health records identify current devices, the dashboard
 shows sign-in requirements only for those devices. Historical account and

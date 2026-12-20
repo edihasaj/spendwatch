@@ -237,6 +237,7 @@ export class ManagedPostgresDatabase {
    */
   private beginWriter(blocking: boolean, key: LockKey = WRITER_KEY): boolean {
     if (this.depth) {
+      if (!this.readonly && this.heldLock !== key) throw new Error("A nested transaction cannot use a different writer lock");
       this.connection.query("SAVEPOINT spendwatch_nested_" + this.depth);
       this.depth++;
       return true;
@@ -325,9 +326,9 @@ export class ManagedPostgresDatabase {
    * A transaction under the coordinator's lock instead of the archive writer's. Only for the
    * quota coordinator's own tables (`capacity_poll`, `antigravity_signin`): the two locks do not
    * exclude each other, so nothing inside may read or write a table an archive writer changes.
+   * A nested archive transaction is refused, because it could not take the archive's lock.
    */
   coordinatorTransaction<T>(callback: () => T): T {
-    if (this.depth) throw new Error("A coordinator transaction cannot start inside another transaction");
     this.beginWriter(true, COORDINATOR_KEY);
     return this.runInTransaction(callback, []);
   }
