@@ -116,7 +116,8 @@ export function writeMonthlySpend(
     db.exec(SCHEMA);
     initReportArchive(db);
     addArchiveColumns(db, "spend_month");
-    return db.transaction(() => archiveMonths(db, reports, opts))();
+    // Immediate: the write lock is taken before the bulk reads, so the snapshot cannot change under the decisions made on it.
+    return db.transaction(() => archiveMonths(db, reports, opts)).immediate();
   } finally {
     db.close();
   }

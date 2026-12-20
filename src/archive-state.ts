@@ -26,7 +26,16 @@ export interface SnapshotEntry {
 /** A key for a row that several columns identify, built the same way everywhere. */
 export const stateKey = (...parts: string[]): string => JSON.stringify(parts);
 
-const uniqueValues = (values: string[]): string[] => [...new Set(values)];
+/** Distinct keys, each a list of column values, in first-seen order. */
+function uniqueKeys(keys: string[][]): string[][] {
+  const seen = new Map<string, string[]>();
+  for (const key of keys) seen.set(JSON.stringify(key), key);
+  return [...seen.values()];
+}
+
+/** `(a = ? AND b = ?) OR …`, one group per key: exact lookups that an IN list cannot express for several columns. */
+const exactKeys = (count: number, columns: string[]): string =>
+  Array.from({ length: count }, () => "(" + columns.map((column) => `${column} = ?`).join(" AND ") + ")").join(" OR ");
 
 export class ArchiveSnapshot implements StoredReads {
   private readonly installations = new Map<string, InstallationRow[]>();
@@ -58,7 +67,7 @@ export class ArchiveSnapshot implements StoredReads {
       rows.push({ installation_id: row.installation_id, archive_source: row.archive_source });
       snapshot.installations.set(row.source, rows);
     }
-    for (const group of batches(uniqueValues(months))) {
+    for (const group of batches([...new Set(months)])) {
       const inMonths = placeholders(group.length);
       for (const row of db.query<{
         month: string; source: string; calls: number; observed_calls: number | null;
@@ -85,34 +94,53 @@ export class ArchiveSnapshot implements StoredReads {
   }
 
   /**
-   * Loads the rows of the labels and months this run writes: report JSON, project rows, day rows and capture times.
-   * Day rows are read for the whole range the entries' days and periods touch, so every row a plan compares is here.
+   * Loads what the run's entries are compared with. Capture times come first: an entry whose stored capture is older
+   * than its measurement must be written, so its report JSON and projects are never read. Those two are loaded only for
+   * the exact (month, source) pairs that can still match. Day rows are loaded for every entry with day detail, because a
+   * changed entry writes its days against them.
    */
   loadWritten(db: Database, entries: SnapshotEntry[]): void {
-    const written = entries.filter((entry) => entry.report.period?.key !== undefined);
-    const months = uniqueValues(written.map((entry) => entry.report.period!.key));
-    const labels = uniqueValues(written.map((entry) => entry.source));
-    if (!months.length || !labels.length) return;
-    for (const monthGroup of batches(months)) for (const labelGroup of batches(labels)) {
-      const where = `month IN (${placeholders(monthGroup.length)}) AND source IN (${placeholders(labelGroup.length)})`;
-      const values = [...monthGroup, ...labelGroup];
+    const triples = uniqueKeys(entries.flatMap((entry) => entry.daily
+      ? [[entry.source, entry.daily.timeZone, entry.report.period!.key]] : []));
+    for (const group of batches(triples)) {
+      for (const row of db.query<{ source: string; time_zone: string; month: string; measured_at: number }, string[]>(
+        `SELECT source, time_zone, month, measured_at FROM spend_token_capture WHERE ${exactKeys(group.length, ["source", "time_zone", "month"])}`)
+        .all(...group.flat())) {
+        this.captures.set(stateKey(row.source, row.time_zone, row.month), row.measured_at);
+      }
+    }
+    const candidates = entries.filter((entry) => !entry.daily || this.captureCovers(entry.source, entry.daily, entry.report));
+    const pairs = uniqueKeys(candidates.map((entry) => [entry.report.period!.key, entry.source]));
+    for (const group of batches(pairs)) {
       for (const row of db.query<{ month: string; source: string; report_json: string }, string[]>(
-        `SELECT month, source, report_json FROM spend_report WHERE ${where}`).all(...values)) {
+        `SELECT month, source, report_json FROM spend_report WHERE ${exactKeys(group.length, ["month", "source"])}`)
+        .all(...group.flat())) {
         this.reportJson.set(stateKey(row.month, row.source), row.report_json);
       }
       for (const row of db.query<{ month: string; source: string; project: string; tokens: number; cost: number }, string[]>(
-        `SELECT month, source, project, tokens, cost FROM spend_month_project WHERE ${where}`).all(...values)) {
+        `SELECT month, source, project, tokens, cost FROM spend_month_project WHERE ${exactKeys(group.length, ["month", "source"])}`)
+        .all(...group.flat())) {
         const key = stateKey(row.month, row.source);
         const projects = this.projects.get(key) ?? new Map<string, { tokens: number; cost: number }>();
         projects.set(row.project, { tokens: row.tokens, cost: row.cost });
         this.projects.set(key, projects);
       }
     }
-    const dailyEntries = written.filter((entry): entry is SnapshotEntry & { daily: DailyBuckets } => entry.daily !== undefined);
-    if (!dailyEntries.length) return;
+    this.loadDays(db, entries.flatMap((entry) => entry.daily ? [{ source: entry.source, report: entry.report, daily: entry.daily }] : []));
+  }
+
+  /** Whether a stored capture time is already at or after this measurement, so the entry can be unchanged. */
+  captureCovers(source: string, daily: DailyBuckets, report: Report): boolean {
+    const captured = this.captures.get(stateKey(source, daily.timeZone, report.period!.key));
+    return captured !== undefined && captured >= daily.measuredAt;
+  }
+
+  private loadDays(db: Database, entries: Array<{ source: string; report: Report; daily: DailyBuckets }>): void {
+    if (!entries.length) return;
+    const labels = [...new Set(entries.map((entry) => entry.source))];
+    const zones = [...new Set(entries.map((entry) => entry.daily.timeZone))];
     let first = "", last = "";
-    const zones = uniqueValues(dailyEntries.map((entry) => entry.daily.timeZone));
-    for (const entry of dailyEntries) {
+    for (const entry of entries) {
       this.dayStore(entry.source, entry.daily.timeZone);
       const format = new Intl.DateTimeFormat("en-CA", { timeZone: entry.daily.timeZone });
       const period = entry.report.period!;
@@ -121,7 +149,6 @@ export class ArchiveSnapshot implements StoredReads {
         if (!last || day > last) last = day;
       }
     }
-    const dailyMonths = uniqueValues(dailyEntries.map((entry) => entry.report.period!.key));
     for (const labelGroup of batches(labels)) {
       for (const row of db.query<{ day: string; source: string; time_zone: string; model: string; tokens: number; measured_at: number }, Array<string | number>>(
         `SELECT day, source, time_zone, model, tokens, measured_at FROM spend_token_day
@@ -129,14 +156,6 @@ export class ArchiveSnapshot implements StoredReads {
          AND time_zone IN (${placeholders(zones.length)})`).all(...labelGroup, first, last, ...zones)) {
         this.dayStore(row.source, row.time_zone).set(dayKey(row.day, row.model),
           { day: row.day, model: row.model, tokens: row.tokens, measuredAt: row.measured_at });
-      }
-      for (const monthGroup of batches(dailyMonths)) {
-        for (const row of db.query<{ source: string; time_zone: string; month: string; measured_at: number }, string[]>(
-          `SELECT source, time_zone, month, measured_at FROM spend_token_capture
-           WHERE month IN (${placeholders(monthGroup.length)}) AND source IN (${placeholders(labelGroup.length)})`)
-          .all(...monthGroup, ...labelGroup)) {
-          this.captures.set(stateKey(row.source, row.time_zone, row.month), row.measured_at);
-        }
       }
     }
   }

@@ -281,12 +281,24 @@ writing, the run reads what the archive holds in a few bulk queries (installatio
 rows, projects, day rows and capture times). The statement count therefore does not grow with the
 number of reports. A (month, archive source) is skipped only when every stored value this run would
 write is already equal: the report JSON text, the counting columns, the month row, the project rows,
-the day rows and the capture time. A closed month whose stored update time is still before its close
-is written once more, so the completeness test in `src/archive-ledger.ts` keeps working. Differing day
-rows are written in batches of 200 with the same `ON CONFLICT` rule, and identical day rows keep their
-row versions, which the website's read cache keys on. A skipped row keeps its old `updated_at`, so the
-month card says "Last changed". `test/managed-archive-writes.test.ts` counts the statements sent over
-the libpq connection and compares row versions with `xmin`.
+the day rows and the capture time. Before its skip, a month is written once more while its stored
+update time is before its close plus 26 hours, this run is later than that stored time, and this run
+is no earlier than its close minus 26 hours. The 26 hours cover the widest spread of Mac time zones
+(UTC-12 to UTC+14), so a re-import from any zone still moves the update time, and
+`src/archive-ledger.ts` keeps finding the month complete. After that window an identical re-import
+writes nothing. If the clock moves backwards, the later stored time is kept. Differing day rows are
+written in batches of 200 with the same `ON CONFLICT` rule, and identical day rows keep their row
+versions, which the website's read cache keys on. A skipped row keeps its old `updated_at`, so the
+month card says "Last changed". Model and source names are made well-formed (a lone surrogate becomes
+U+FFFD) before keys and writes, so names that become equal fold into one day row: the greater token
+count is kept, and the measurement time is this run's when that count is at least the stored one. The
+stored report JSON keeps the raw names. The run loads report JSON and projects only for entries that
+can still be unchanged, by exact (month, source) pair. A report whose time zone is invalid fails the
+import only when its day rows would be written. The transaction opens with `immediate()`, so the SQLite
+write lock is taken before the bulk reads; the managed layer runs the same wrapper unchanged.
+`test/managed-archive-writes.test.ts` counts the statements sent over the libpq connection and compares
+row versions with `xmin`. `test/archive-differential.test.ts` checks random import sequences against the
+row-by-row writer kept in `test/archive-reference-writer.ts`.
 
 The representative import found a legacy NUL byte in `samples.detail`.
 That logical text field uses PostgreSQL BYTEA with a type tag: zero for UTF-8

@@ -397,10 +397,11 @@ describe("archive write path", () => {
   test("an identical re-import writes no rows at all", () => {
     const path = dbPath();
     const reports = [monthReport("2026-07", "studio:codex"), monthReport("2026-07", "studio:claude"), monthReport("2026-08", "studio:codex")];
+    // Beyond the 26 hours in which an update time is still rewritten: an identical import then writes nothing at all.
     const closed = monthPeriod("2026-08").to;
-    writeMonthlySpend(path, reports, { generatedAt: closed + DAY });
+    writeMonthlySpend(path, reports, { generatedAt: closed + 2 * DAY });
     const written = writeLog(path);
-    const again = writeMonthlySpend(path, reports.map((report) => ({ ...report })), { generatedAt: closed + 2 * DAY });
+    const again = writeMonthlySpend(path, reports.map((report) => ({ ...report })), { generatedAt: closed + 3 * DAY });
 
     expect(written()).toEqual([]);
     expect(again).toEqual({ months: [], rows: 0 });
@@ -470,11 +471,11 @@ describe("archive write path", () => {
     const closed = monthPeriod("2026-07").to;
     writeMonthlySpend(path, [report], { generatedAt: closed - DAY });
     const written = writeLog(path);
-    writeMonthlySpend(path, [report], { generatedAt: closed + DAY });
-    expect(written()).toContain("spend_month studio:codex");
-    expect(loadMonthlySpend(path)[0]!.updatedAt).toBe(closed + DAY);
-
     writeMonthlySpend(path, [report], { generatedAt: closed + 2 * DAY });
+    expect(written()).toContain("spend_month studio:codex");
+    expect(loadMonthlySpend(path)[0]!.updatedAt).toBe(closed + 2 * DAY);
+
+    writeMonthlySpend(path, [report], { generatedAt: closed + 3 * DAY });
     expect(written()).toEqual([]);
   });
 });

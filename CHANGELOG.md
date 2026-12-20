@@ -4,9 +4,10 @@
 - Import monthly spend faster. Each import rewrote every month of every Mac and wrote the daily detail one row per
   statement, so the single archive transaction ran for minutes and refused other writers. An import now reads the
   archive in a few bulk queries and writes only the rows whose stored values would change, so an unchanged re-import
-  writes nothing and a changed machine rewrites only its own rows. Daily rows are written in batches of 200. The
-  month card now says "Last changed", because an unchanged import no longer moves its date. See
-  `docs/managed-database.md`.
+  writes nothing and a changed machine rewrites only its own rows. Daily rows are written in batches of 200. A closed
+  month is still rewritten within 26 hours of its close, so every time zone sees it as complete. Model names with a
+  lone surrogate are stored as U+FFFD and fold into one row, as before. The month card now says "Last changed", because
+  an unchanged import no longer moves its date. See `docs/managed-database.md`.
 - Recognise `dgx-spark`, the new opencode provider id of the self-hosted model, next to the earlier `qwen-local`.
 - Count products that call a model from their own servers, as the new `products` ledger source ("Server products"), and
   price the small OpenAI models and embeddings they use. GPT-5 mini and GPT-4o mini were priced like the full models.

@@ -58,7 +58,7 @@ export interface StoredDay extends DayBucket { measuredAt: number }
 /** The stored rows of one archive source and time zone, keyed by `dayKey`. */
 export type DayStore = Map<string, StoredDay>;
 
-/** A report's day buckets, validated: they add up to its total and no key repeats. */
+/** A report's day buckets, validated and in the names the database stores: they add up to its total and no two repeat. */
 export interface DailyBuckets { timeZone: string; measuredAt: number; rows: DayBucket[] }
 
 /** Rows to remove, then rows to write. A write is final: it carries the value the row must hold. */
@@ -70,12 +70,14 @@ const dayFormat = (timeZone: string) => new Intl.DateTimeFormat("en-CA", {timeZo
 
 /**
  * The buckets the archive writes for this report, or undefined when it writes none. Missing timestamps are not
- * measured zero, so a report whose buckets do not add up to its total writes no days at all.
+ * measured zero, so a report whose buckets do not add up to its total writes no days at all. "zone" means the time
+ * zone is unknown: the old writer threw only when it came to write these days, so the caller decides when that is.
  */
-export function validDailyBuckets(report: Report): DailyBuckets | undefined {
+export function dailyBuckets(report: Report): DailyBuckets | undefined | "zone" {
   const daily = report.tokenDays;
   if (!daily || !Number.isSafeInteger(daily.measuredAt) || daily.measuredAt <= 0) return undefined;
-  dayFormat(daily.timeZone).format(daily.measuredAt);
+  try { dayFormat(daily.timeZone).format(daily.measuredAt); } catch { return "zone"; }
+  // Repeats are judged on the names as the report wrote them, as the archive always has.
   const keys = new Set<string>();
   let total = 0;
   for (const row of daily.rows) {
@@ -84,7 +86,26 @@ export function validDailyBuckets(report: Report): DailyBuckets | undefined {
         !Number.isSafeInteger(row.tokens) || row.tokens < 0 || keys.has(key)) return undefined;
     keys.add(key); total += row.tokens;
   }
-  return total === report.totalTokens ? daily : undefined;
+  if (total !== report.totalTokens) return undefined;
+  // The database stores a lone surrogate as U+FFFD (in SQLite and in PostgreSQL), so names that differ only that way are
+  // one row. The old writer wrote them one after another with the ON CONFLICT rule: tokens rose to the largest and the
+  // measurement time became this one, in replace and in merge alike. Folding to the largest reproduces that exactly.
+  const folded = new Map<string, DayBucket>();
+  for (const row of daily.rows) {
+    const model = row.model.toWellFormed();
+    const key = dayKey(row.day, model);
+    folded.set(key, { day: row.day, model, tokens: Math.max(folded.get(key)?.tokens ?? 0, row.tokens) });
+  }
+  return { timeZone: daily.timeZone, measuredAt: daily.measuredAt, rows: [...folded.values()] };
+}
+
+/** `dailyBuckets` for a caller that is about to write the days: an unknown time zone throws here, as it always did. */
+export function validDailyBuckets(report: Report): DailyBuckets | undefined {
+  const result = dailyBuckets(report);
+  if (result !== "zone") return result;
+  // Re-running the formatter raises the same RangeError the writer always raised for this report.
+  dayFormat(report.tokenDays!.timeZone).format(report.tokenDays!.measuredAt);
+  return undefined;
 }
 
 /**
