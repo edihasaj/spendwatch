@@ -615,7 +615,7 @@ service account across machines. Filter with `--account <substr>`.
 | Mission Runtime | its usage ledger, else `~/Projects/mission-runtime/.mission-runtime/authority.sqlite` (or `$MISSION_RUNTIME_DB_PATH`) | ✓ per attempt and model, from its own usage records |
 | opencode | `~/.local/share/opencode/opencode.db` (or under `$XDG_DATA_HOME`, or an `opencode` config root) | ✓ per call |
 | AutoReview | `~/.autoreview/usage/cloudflare-jobs.jsonl` (or an `autoreview` config root) | ✓ per attempt and model, from its own usage records |
-| Probeport, Azure OpenAI, Oktapod, OpenRouter, direct API scripts | usage ledgers in `~/.local/state/spendwatch/usage`, see `docs/usage-ledgers.md` | ✓ per attempt, or per day and model |
+| Probeport, Azure OpenAI, Oktapod, OpenRouter, server products, direct API scripts | usage ledgers in `~/.local/state/spendwatch/usage`, see `docs/usage-ledgers.md` | ✓ per attempt, or per day and model |
 | Threadvoice | monthly `speech-usage-*.jsonl` ledgers in `~/Library/Application Support/Threadvoice/usage` (or a `threadvoice` config root) | ✓ per call, priced from a dated speech price table |
 | Wieldr | monthly `speech-usage-*.jsonl` ledgers in `~/.local/state/mission-runtime/speech-usage` (or a `wieldr` config root) | ✓ per call, priced from a dated speech price table |
 | Gemini CLI  | `~/.gemini/tmp/*/chats/session-*.jsonl` and their subagent transcripts, plus gateway `gemini-subscription` rows | ✓ (list-price estimate) |

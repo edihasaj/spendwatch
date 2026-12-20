@@ -19,6 +19,7 @@ report reads every ledger that exists; `--agent <source>` asks for one by name.
 | `azure` | Azure OpenAI | `azure.jsonl` | collector, from Azure's own token meters |
 | `oktapod` | Oktapod | `oktapod.jsonl` | collector, from its usage table |
 | `openrouter` | OpenRouter (caller not recorded) | `openrouter.jsonl` | by hand: what OpenRouter billed and no agent recorded |
+| `products` | Server products | `products.jsonl` | collector, from what OpenAI, OpenRouter, DeepInfra and Google counted for each product |
 | `scripts` | Direct API scripts | `scripts.jsonl` | collector, or any script that calls a model API itself |
 | `autoreview` | AutoReview | `~/.autoreview/usage/cloudflare-jobs.jsonl` | AutoReview's controller |
 
@@ -60,3 +61,7 @@ Probeport run Codex with `--ephemeral`, and Mission Runtime runs Claude with
 `--no-session-persistence`. Probeport's Claude turns do leave a session file, so
 they are not in its ledger. A script that uses Azure is already in the `azure`
 source and must not add those calls to `scripts`.
+
+`products` holds what a provider counted for a product that runs on its own server.
+It must leave out each provider project or key whose calls an agent records itself,
+such as the project Mission Runtime, Oktapod and quorum share.

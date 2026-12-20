@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Recognise `dgx-spark`, the new opencode provider id of the self-hosted model, next to the earlier `qwen-local`.
+- Count products that call a model from their own servers, as the new `products` ledger source ("Server products"), and
+  price the small OpenAI models and embeddings they use. GPT-5 mini and GPT-4o mini were priced like the full models.
 - Keep quota polls and sign-in states working while a large usage upload is written. Their tables now have their own
   managed lock; before, they waited for the archive's writer lock and were refused with `55P03` when an upload held it
   for longer than ten seconds (SPENDWATCH-4). The history row of a reading accepted meanwhile is kept in memory and

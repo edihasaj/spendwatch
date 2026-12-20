@@ -8,7 +8,7 @@ import { autoreviewLedger } from "./autoreview";
 import type { SourceFile } from "./sources";
 
 /** The sources read from a ledger alone. Mission Runtime has one too, beside its own store (see mission.ts). */
-export const LEDGER_SOURCES = ["autoreview", "probeport", "azure", "oktapod", "openrouter", "scripts"] as const;
+export const LEDGER_SOURCES = ["autoreview", "probeport", "azure", "oktapod", "openrouter", "products", "scripts"] as const;
 export type LedgerSource = (typeof LEDGER_SOURCES)[number] | "mission";
 
 /** `<source>.jsonl` in Spendwatch's own ledger directory, except AutoReview, whose controller keeps its own. */

@@ -49,6 +49,13 @@ const PRICES: Array<[RegExp, ModelPrice]> = [
   [/gpt-5\.3-codex/, { input: 1.75, output: 14, cachedInput: 0.175 }],
   [/gpt-5\.2/, { input: 1.75, output: 14, cachedInput: 0.175 }],
   [/gpt-5\.1/, { input: 1.25, output: 10, cachedInput: 0.125 }],
+  // The small models and embeddings that server products use, OpenAI API standard rates.
+  [/gpt-5-mini/, { input: 0.25, output: 2, cachedInput: 0.025 }],
+  [/gpt-5-nano/, { input: 0.05, output: 0.4, cachedInput: 0.005 }],
+  [/gpt-4o-mini(?:$|-20)/, { input: 0.15, output: 0.6, cachedInput: 0.075 }],
+  [/gpt-4\.1-mini/, { input: 0.4, output: 1.6, cachedInput: 0.1 }],
+  [/gpt-4o(?!-)|gpt-4o-20/, { input: 2.5, output: 10, cachedInput: 1.25 }],
+  [/text-embedding-3-small/, { input: 0.02, output: 0 }],
   [/gpt-5|gpt5|o[34]|codex/, { input: 1.25, output: 10, cachedInput: 0.125 }],
   [/gpt-4|gpt4/, { input: 2.5, output: 10 }],
   // DeepSeek direct API pricing. Routing execution is explicit and opt-in.

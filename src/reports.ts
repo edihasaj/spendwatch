@@ -104,6 +104,7 @@ export function sourceLabel(source: string): string {
     azure: "Azure OpenAI",
     oktapod: "Oktapod",
     openrouter: "OpenRouter (caller not recorded)",
+    products: "Server products",
     scripts: "Direct API scripts",
     gemini: "Gemini",
     threadvoice: "Threadvoice",
