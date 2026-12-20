@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { asUsageRecord, entryAccount, inProject, projectName, usageEvents, type AgentUsageRecord } from "./agent-usage";
+import { autoreviewLedger } from "./autoreview";
 import type { SourceFile } from "./sources";
 
 /** The sources read from a ledger alone. Mission Runtime has one too, beside its own store (see mission.ts). */
@@ -12,7 +13,7 @@ export type LedgerSource = (typeof LEDGER_SOURCES)[number] | "mission";
 
 /** `<source>.jsonl` in Spendwatch's own ledger directory, except AutoReview, whose controller keeps its own. */
 export function defaultUsageLedger(source: LedgerSource, home = homedir()): string {
-  if (source === "autoreview") return join(home, ".autoreview", "usage", "cloudflare-jobs.jsonl");
+  if (source === "autoreview") return autoreviewLedger(home);
   return join(process.env.SPENDWATCH_USAGE_LEDGERS || join(home, ".local", "state", "spendwatch", "usage"), `${source}.jsonl`);
 }
 
