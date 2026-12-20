@@ -978,10 +978,9 @@ billed through it (`routed_calls`, in `spend_month` and `spend_report`):
   not added to it, just as its native turns are not;
 - when the gateway is removed, no later read has a ledger. The month's sources then
   take such a read together, which puts the routed turns back where the client
-  recorded them. Codex must observe all it observed before, the others all they
-  counted beside their routed calls, and together they must hold more calls than are
-  stored. A closed month whose transcripts have rotated fails that test and stays as
-  it is.
+  recorded them. Codex must observe all it observed before, the others may lose only
+  the routed calls Codex gets back, and together they must hold more calls than are
+  stored. A month that was read after it ended is complete and never changes this way.
 
 An archive written before these columns is treated as read without the ledger,
 with no routed calls.

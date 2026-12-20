@@ -257,6 +257,26 @@ describe("the month the gateway is removed", () => {
     expect(after([read("studio:codex", 500), read("studio:claude", 500, { ledger: true })])).toEqual(kept);
   });
 
+  test("never changes a month that was read after it ended", () => {
+    const path = dbPath(), end = monthPeriod("2026-10").to;
+    writeMonthlySpend(path, routed(), { generatedAt: end });
+    writeMonthlySpend(path, [read("studio:codex", 500), read("studio:claude", 500)], { generatedAt: end + 1 });
+    expect(stored(path)).toEqual(both({ "studio:codex": 90, "studio:claude": 60 }));
+    // Last read while the month ran: the rest of it is still missing, so a first read after its end is taken.
+    const late = dbPath();
+    writeMonthlySpend(late, routed(), { generatedAt: end - 1 });
+    writeMonthlySpend(late, [read("studio:codex", 500), read("studio:claude", 500)], { generatedAt: end + 1 });
+    expect(stored(late)).toEqual(both({ "studio:codex": 500, "studio:claude": 500 }));
+  });
+
+  test("does not let one source's growth hide another's loss", () => {
+    // Codex stored no routed turns, so nothing shows that the 40 Claude calls missing from this read went back to it.
+    const path = dbPath();
+    writeMonthlySpend(path, [read("studio:codex", 100), read("studio:claude", 90, { ledger: true, routedCalls: 50 })], { generatedAt: 1 });
+    writeMonthlySpend(path, [read("studio:codex", 300), read("studio:claude", 50)], { generatedAt: 2 });
+    expect(stored(path).reports["studio:claude"]).toBe(90);
+  });
+
   test("replaces the days with the read's own, so no routed turn stays in two sources", () => {
     const day = (model: string, tokens: number) => ({ tokenDays: { timeZone: "UTC", measuredAt: 1, rows: [{ day: "2026-10-05", model, tokens }] } }) as Partial<Report>;
     const path = dbPath();

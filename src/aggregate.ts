@@ -12,6 +12,9 @@ import { claudeAccountIn } from "./sources";
 import { CODEX_ACCOUNT_ATTRIBUTION_VERSION, type AccountAttribution, type AccountAttributionBasis, type CodexAccountAttributor } from "./codex-account-attribution";
 import { ProviderUsageAccumulator, type ProviderUsage } from "./provider-usage-report";
 
+/** All tokens of a call; -1 for none, so any usage beats a missing one. */
+const tokensOf = (usage?: Usage): number => usage ? usage.input + usage.output + usage.cacheRead + usage.cache5m + usage.cache1h : -1;
+
 interface StreamState {
   fileKey: string;
   project: string;
@@ -316,12 +319,14 @@ export class Aggregator {
   /**
    * Where a call that was copied is counted. Forking a Claude session copies its earlier lines into the new file,
    * request ids included, so one call can sit in many files; it belongs to the one that made it, or to one copy when
-   * that file is gone.
+   * that file is gone: the fullest, since a copy can be cut short while the response streams.
    */
   private copiedCallOwners(): Map<string, StreamState> {
     const owners = new Map<string, StreamState>();
     for (const s of this.streams.values())
-      for (const [requestId, u] of s.usage) if (u.copied && !owners.has(requestId)) owners.set(requestId, s);
+      for (const [requestId, u] of s.usage) {
+        if (u.copied && tokensOf(u.usage) > tokensOf(owners.get(requestId)?.usage.get(requestId)?.usage)) owners.set(requestId, s);
+      }
     if (!owners.size) return owners;
     for (const s of this.streams.values())
       for (const [requestId, u] of s.usage) if (!u.copied && owners.has(requestId)) owners.set(requestId, s);
@@ -378,7 +383,9 @@ export class Aggregator {
         // rollout handed to the ledger, which it made all the same (a ledger row is both).
         let routedOnly = 0;
         for (const id of s.routed) if (!s.usage.has(id)) routedOnly++;
-        observedCalls += s.observed || s.usage.size + routedOnly;
+        let copies = 0;
+        if (owners.size) for (const [id, u] of s.usage) if (u.copied && owners.get(id) !== s) copies++;
+        observedCalls += s.observed || s.usage.size - copies + routedOnly;
         routedCalls += s.routed.size;
         sessions.add(s.sessionId);
       }
@@ -413,7 +420,7 @@ export class Aggregator {
         const callIndex = s.callIdx.get(requestId);
         if (callIndex !== undefined) includedCallIndices.add(callIndex);
         apiCalls++;
-        const tokens = u.usage.input + u.usage.output + u.usage.cacheRead + u.usage.cache5m + u.usage.cache1h;
+        const tokens = tokensOf(u.usage);
         const priceKnown = u.costUsd !== undefined || (!u.unpriced && !usagePriceFor(u.model, u.usage, u.modelProvider, u.lastTs).unknown);
         const cost = u.costUsd ?? (u.unpriced ? 0 : usageCost(u.model, u.usage, u.modelProvider, u.lastTs));
         totalTokens += tokens;

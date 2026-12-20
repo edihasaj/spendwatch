@@ -33,6 +33,8 @@ interface StoredRead {
   observed: number;
   routed: number;
   ledger: boolean;
+  /** When the stored read was written, in epoch milliseconds. */
+  at: number;
 }
 
 interface Member {
@@ -56,11 +58,11 @@ function split(source: string): { machine: string; agent: string } {
 }
 
 function storedRead(db: Database, table: "spend_report" | "spend_month", month: string, source: string): StoredRead | undefined {
-  const row = db.query<{ observed: number; routed: number; ledger: number }, [string, string]>(`
-    SELECT COALESCE(observed_calls, calls) AS observed, COALESCE(routed_calls, 0) AS routed, COALESCE(ledger, 0) AS ledger
+  const row = db.query<{ observed: number; routed: number; ledger: number; at: number }, [string, string]>(`
+    SELECT COALESCE(observed_calls, calls) AS observed, COALESCE(routed_calls, 0) AS routed, COALESCE(ledger, 0) AS ledger, updated_at AS at
     FROM ${table} WHERE month = ? AND source = ?
   `).get(month, source);
-  return row ? { observed: row.observed, routed: row.routed, ledger: row.ledger === 1 } : undefined;
+  return row ? { observed: row.observed, routed: row.routed, ledger: row.ledger === 1, at: row.at } : undefined;
 }
 
 /** The per-source rule (see `fullerRead`), checked here before anything is written. */
@@ -69,27 +71,33 @@ const fuller = (report: Report, stored: StoredRead): boolean =>
 
 /**
  * Whether a run without any gateway ledger may replace reads that billed routed turns through one. Codex gets its
- * routed turns back, so it must observe all it observed before; the others lose their ledger rows, so theirs must
- * reach what they counted without them. Together they must hold more calls than are stored, each routed turn
- * counted once: a month the transcripts no longer cover, or that gained nothing, stays as it is.
+ * routed turns back, so it must observe all it observed before. The others may lose only the ledger rows that went
+ * back to Codex. Together they must hold more calls than are stored, each routed turn counted once. A read taken
+ * after the month ended saw all of it, so that month is complete and never changes this way.
  */
 function handsBack(involved: Member[]): boolean {
-  if (!involved.some((m) => m.stored.some((row) => row.routed > 0))) return false;
-  let offered = 0, held = 0, left = 0, billed = 0;
+  const rows = involved.flatMap((m) => m.stored).filter((row) => row.routed > 0);
+  if (!rows.length) return false;
+  let offered = 0, held = 0, left = 0, billed = 0, short = 0;
   for (const { source, incoming, stored } of involved) {
     if (!incoming) {
       if (stored.length) return false;
       continue;
     }
     if (incoming.ledger || routedOf(incoming) > 0) return false;
+    if (rows.some((row) => row.at >= incoming.period!.to)) return false;
     const seen = observedOf(incoming);
     if (stored.some((row) => seen < (source === "codex" ? row.observed : row.observed - row.routed))) return false;
     offered += seen;
-    held += Math.max(0, ...stored.map((row) => row.observed));
-    const routed = Math.max(0, ...stored.map((row) => row.routed));
+    const observed = Math.max(0, ...stored.map((row) => row.observed)), routed = Math.max(0, ...stored.map((row) => row.routed));
+    held += observed;
     if (source === "codex") left += routed;
-    else billed += routed;
+    else {
+      billed += routed;
+      short += Math.max(0, observed - seen);
+    }
   }
+  if (short > left) return false;
   // A turn that left Codex is observed there and again in the source that billed it, as far as that one is stored.
   return offered > held - Math.min(left, billed);
 }
@@ -133,6 +141,8 @@ export function planLedgerMonths(db: Database, reports: Report[], guardedReads?:
     const takesOver = involved.some((m) => routedOf(m.incoming) > 0) && involved.some((m) => m.stored.some((row) => !row.ledger));
     const returns = !takesOver && handsBack(involved);
     if (!takesOver && !returns) continue;
+    // Without a ledger to place, a guarded month leaves its other sources to the per-source rule, as before.
+    if (returns && guardedReads && involved.some((m) => guardedReads.isGuarded(group.month, m.archived ?? m.source))) continue;
     // A guarded member cannot take part in a forced move, so none of them does; each source keeps its stored
     // month and falls back to the ordinary per-source rule rather than half of the month moving.
     if (guardedReads && involved.some((m) => guardedReads.isGuarded(group.month, m.archived ?? m.source))) {

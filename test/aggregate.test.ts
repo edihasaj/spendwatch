@@ -266,12 +266,18 @@ describe("forked Claude sessions", () => {
     expect([report.apiCalls, report.totalTokens, report.sessions]).toEqual([4, 112, 3]);
     expect(Object.fromEntries(report.accounts.map((row) => [row.account, row.tokens]))).toEqual({ "a@example.com": 110, "b@example.com": 1, "c@example.com": 1 });
     expect(report.tools.find((row) => row.name === "Bash")!.calls).toBe(4);
-    // The archive compares reads by the calls observed, copies included, so a month stored before this is still replaced.
-    expect(report.observedCalls).toBe(8);
+    // The archive keeps the read that observed the most calls, and a copy must not make a thinner read look fuller.
+    expect(report.observedCalls).toBe(4);
   });
 
   test("keep a copied call when the session that made it is gone", () => {
     const report = read({ b: fork("b", "req_3"), c: fork("c", "req_4") });
     expect([report.apiCalls, report.totalTokens]).toEqual([4, 112]);
+  });
+
+  test("count the fullest of the copies that are left", () => {
+    const cut = [call("b", "req_1", 5, "original")];
+    expect(read({ b: cut, c: fork("c", "req_4") }).totalTokens).toBe(111);
+    expect(read({ c: fork("c", "req_4"), b: cut }).totalTokens).toBe(111);
   });
 });
