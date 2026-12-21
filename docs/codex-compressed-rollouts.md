@@ -60,14 +60,39 @@ Studio) for an export that runs several times a day over every archive,
 so no temporary or decoded files are written for it.
 
 The export resolves a `zstd` binary from `SPENDWATCH_ZSTD_BIN` when that
-names a file called `zstd`, then from `PATH`, then `/opt/homebrew/bin/zstd`,
+value's basename is `zstd`, then from `PATH`, then `/opt/homebrew/bin/zstd`,
 then `/usr/local/bin/zstd`, and puts its directory first on the `PATH` it
-passes to ripgrep. An override that names a missing file counts as no
-decoder; it does not fall back to another copy. When compressed rollouts are present and no usable
+passes to ripgrep. `SPENDWATCH_ZSTD_BIN` is authoritative only when its
+basename is `zstd`: a missing or unusable override counts as no decoder and
+does not fall back to another copy, while an override with any other name
+is ignored and the normal lookup runs. Each candidate is probed once with
+`--version` (cached per process), so a non-executable or otherwise broken
+file named `zstd` counts as no decoder instead of letting ripgrep drop
+every archive silently. When compressed rollouts are present and no usable
 `zstd` is found, the export fails: a decoder fault affects every archive.
-With only plain files, the export works without `zstd`. One unreadable
-archive is skipped with one stderr line naming the file and the reason,
-plus a summary count, and the rest of the export still runs.
+Presence is checked by a walk that follows symlinked directories (with a
+visited set against loops) and treats an unreadable directory as "may
+exist", so the export fails rather than assuming there are none. With only
+plain files, the export works without `zstd`.
+
+ripgrep is resolved from `/opt/homebrew/bin/rg`, then `/usr/local/bin/rg`,
+then `PATH`. If no ripgrep is found and the path contains any `*.jsonl` or
+`*.jsonl.zst` file (same walk rules), the export fails; it returns nothing
+only when there is truly nothing to read. The scan passes `--no-config`,
+so `RIPGREP_CONFIG_PATH` cannot change it. A broken scan never looks like a
+complete export: if ripgrep is killed by a signal, or exits 2 or more with
+no per-file skip parsed from stderr, the export throws (with a short stderr
+excerpt). Exit 2 with parsed per-file skips stays a warning, and exits 0
+and 1 are normal. One unreadable archive is logged as
+`skipped or partly read <file>: <reason>` (a truncated archive contributes
+its rows decoded before the break), plus a summary count, and the rest of
+the export still runs.
+
+The `capacity-history-export` help text names `.jsonl.zst` explicitly
+(`export recoverable Codex quota history (plain and .jsonl.zst rollouts)
+as sanitized JSONL`); the sync script checks `spendwatch --help` for that
+substring before its one-time full upload, so an old binary that cannot
+read compressed rollouts can never trigger it.
 
 ## Unreadable archives
 
