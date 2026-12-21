@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Report Antigravity (`agy`) usage as its own `antigravity` source instead of folding it into `gemini`. A month holding both Gemini CLI and Antigravity calls used to report as `all`, so the archive kept both the earlier `:antigravity` row and the new `:all` row and counted the same calls twice; both now archive under stable labels. `--agent antigravity` selects it on its own (asking for `gemini` alone still includes the default Antigravity homes), and a config can name an `antigravity` root — naming only Gemini roots still disables the Antigravity defaults. A speech ledger directory holding both apps' records now splits by app instead of merging into `all`.
 - Skip one unreadable, truncated or malformed Codex rollout instead of aborting the whole export. The skipped file is
   named with its reason in the log, counted in the summary and on the source status, and the rest is exported. A
   skipped file never lowers a stored month. The decoder and cache faults still stop the export. See

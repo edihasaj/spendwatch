@@ -211,7 +211,7 @@ describe("collectAntigravity", () => {
     expect(calls[0]).toMatchObject({ sessionId: "cascade-t3", requestId: "t", model: "gemini-4-hydrogen" });
   });
 
-  test("the gemini source carries Antigravity stores when no config names roots", () => {
+  test("the antigravity source carries Antigravity stores when no config names roots", () => {
     const home = agyHome();
     makeStore(join(conversations(home), `${SESSION}.db`), {
       gens: [{ idx: 0, blob: genBlob({ id: "d", model: "gemini-4-neon", input: 40, output: 6 }) }],
@@ -222,10 +222,13 @@ describe("collectAntigravity", () => {
     process.env.SPENDWATCH_CONFIG = join(home, "no-config.json"); // no roots anywhere under this config
     process.env.SPENDWATCH_ANTIGRAVITY_HOME = home;
     try {
-      const status = discover({ sinceMs: 0, agents: new Set(["gemini"]) }).find((s) => s.id === "gemini");
+      const status = discover({ sinceMs: 0, agents: new Set(["gemini"]) }).find((s) => s.id === "antigravity");
       expect(status?.present).toBe(true);
       expect(status?.files.map((file) => file.path)).toContain(join(conversations(home), `${SESSION}.db`));
       expect(status?.files.find((file) => file.source === "antigravity")).toMatchObject({ account: ACCOUNT });
+      // The gemini status itself holds no Antigravity files: the two archive separately.
+      const gemini = discover({ sinceMs: 0, agents: new Set(["gemini"]) }).find((s) => s.id === "gemini");
+      expect(gemini?.files.some((file) => file.source === "antigravity")).toBe(false);
     } finally {
       if (previousConfig === undefined) delete process.env.SPENDWATCH_CONFIG;
       else process.env.SPENDWATCH_CONFIG = previousConfig;

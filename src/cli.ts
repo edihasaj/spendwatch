@@ -239,7 +239,7 @@ options:
   --days N          rolling window of N days instead of a calendar month
   --month YYYY-MM   report one calendar month (default: the current month)
   --months N        also aggregate the previous N-1 months, for history backfill
-  --agent LIST      comma list: claude,codex,grok,pi,omp,copilot,mission,opencode,autoreview,probeport,azure,oktapod,openrouter,products,scripts,gemini,threadvoice,wieldr (default all)
+  --agent LIST      comma list: claude,codex,grok,pi,omp,copilot,mission,opencode,autoreview,probeport,azure,oktapod,openrouter,products,scripts,gemini,antigravity,threadvoice,wieldr (default all)
   --account STR     filter by account substring (email/label)
   --account-group X group HTML accounts by service (default) or email
   --project STR     filter project by substring
@@ -287,6 +287,7 @@ sources:
   threadvoice  a speech-usage.v1 JSONL ledger dir     (only from a threadvoice root of a config)
   wieldr     a speech-usage.v1 JSONL ledger dir       (only from a wieldr root of a config)
   gemini   ~/.gemini                             (when present, or a gemini root of an explicit config)
+  antigravity  ~/.gemini/antigravity-cli and T3 provider homes  (agy stores; an antigravity root of an explicit config)
   gateway  <gateway state>/usage/*.jsonl         (subscription ledger; SPENDWATCH_GATEWAY_SOURCE=off to skip)
 
 multi-account:

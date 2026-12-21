@@ -107,6 +107,7 @@ export function sourceLabel(source: string): string {
     products: "Server products",
     scripts: "Direct API scripts",
     gemini: "Gemini",
+    antigravity: "Antigravity",
     threadvoice: "Threadvoice",
     wieldr: "Wieldr",
   };

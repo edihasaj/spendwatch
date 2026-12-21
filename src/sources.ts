@@ -658,7 +658,7 @@ export function discover(opts: { sinceMs: number; project?: string; agents?: Set
       ? cfg.filter((r) => r.agent === agent)
       : fallback && (existsSync(fallback) || opts.agents?.has(agent)) ? [{ agent, path: fallback, account: undefined }] : [];
     if (roots.length > 0) {
-      const files = roots.flatMap((r) => collectAppSpeech(r.path, opts.sinceMs, r.account, opts.project));
+      const files = roots.flatMap((r) => collectAppSpeech(r.path, opts.sinceMs, r.account, opts.project, agent));
       const present = roots.some((r) => existsSync(r.path));
       out.push({ id: agent, present, parseable: present, note: present ? undefined : "ledger directory not found", files });
     } else if (opts.agents?.has(agent)) {
@@ -666,23 +666,35 @@ export function discover(opts: { sinceMs: number; project?: string; agents?: Set
     }
   }
 
-  // Gemini CLI — its own sessions under ~/.gemini, plus Antigravity CLI (`agy`) sessions, plus the turns
-  // this Mac's gateway billed on a `gemini-subscription` provider. A conversation the gateway ran is
-  // recorded in a disposable home that is deleted with the session, so the ledger is the only record of
-  // those and a store `agy` left behind can never duplicate a ledger row: no dedupe against the ledger
-  // is needed here (see gemini.ts for the routes, antigravity-usage.ts for the stores).
+  // Gemini CLI — its own sessions under ~/.gemini, plus the turns this Mac's gateway billed on a
+  // `gemini-subscription` provider. A conversation the gateway ran is recorded in a disposable home
+  // that is deleted with the session, so the ledger is the only record of those (see gemini.ts for
+  // the routes). Antigravity (`agy`) stores are a separate source below, never folded into this one.
   if (want("gemini")) {
     const roots: RootCfg[] = cfg ? cfg.filter((r) => r.agent === "gemini") : [{ agent: "gemini", path: join(homedir(), ".gemini") }];
     const files = roots.flatMap((r) => collectGemini(r.path, r.account ?? "", opts.sinceMs));
-    // `agy` keeps its stores beside the CLI's home and under per-instance T3 provider directories a
-    // root cannot name, so it is read only where the defaults are: a config that names Gemini roots
-    // owns this source outright, exactly as it owns every other agent's.
-    const antigravity = cfg ? [] : defaultAntigravityHomes().flatMap((home) => collectAntigravity(home, "", opts.sinceMs));
     const rows = gateway?.files("gemini") ?? [];
-    const all = [...files, ...antigravity, ...rows];
-    const present = roots.some((r) => existsSync(r.path)) || antigravity.length > 0 || rows.length > 0;
+    const all = [...files, ...rows];
+    const present = roots.some((r) => existsSync(r.path)) || rows.length > 0;
     out.push({ id: "gemini", present, parseable: true, ledger, files: all,
       note: !present ? "not installed" : all.length ? undefined : "no readable sessions for this period" });
+  }
+
+  // Antigravity CLI (`agy`) — its own source, so a month holding both Gemini CLI and `agy` calls
+  // archives as two stable labels (`gemini`, `antigravity`) instead of one unstable `all` that a
+  // later read would store beside the earlier `:antigravity` row and double-count. Its stores live
+  // beside the CLI's home and under per-instance T3 provider directories, so with no config they are
+  // read from the defaults; a config owns this source outright (an `antigravity` root is read, and
+  // naming only Gemini roots still disables the defaults, as before). Asking for `gemini` alone
+  // still includes the default homes, as it did when the two shared one status.
+  if (want("antigravity") || (want("gemini") && !cfg)) {
+    const roots: RootCfg[] = cfg ? cfg.filter((r) => r.agent === "antigravity") : [];
+    const files = cfg
+      ? roots.flatMap((r) => collectAntigravity(r.path, r.account ?? "", opts.sinceMs))
+      : defaultAntigravityHomes().flatMap((home) => collectAntigravity(home, "", opts.sinceMs));
+    out.push({ id: "antigravity", present: cfg ? roots.some((r) => existsSync(r.path)) || files.length > 0 : files.length > 0,
+      parseable: files.length > 0, ledger: false, files,
+      note: files.length ? undefined : (cfg && !roots.length ? "needs an antigravity root in the config" : "no readable sessions for this period") });
   }
 
   return out;
