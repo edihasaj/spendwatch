@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { exportCapacityHistory } from "../src/capacity-export";
 import { tempDir } from "./tmp";
@@ -17,6 +18,41 @@ function quotaLine(sampledAt = at): string {
       },
     },
   }) + "\n";
+}
+
+function compressed(path: string, text: string): void {
+  const result = spawnSync("zstd", ["-q", "-c"], { input: text });
+  if (result.status !== 0 || !Buffer.isBuffer(result.stdout)) throw new Error("zstd test fixture failed");
+  writeFileSync(path, result.stdout);
+}
+
+async function withNoUsableZstd<T>(run: () => Promise<T>): Promise<T> {
+  const savedZstd = process.env.SPENDWATCH_ZSTD_BIN;
+  const savedPath = process.env.PATH;
+  process.env.SPENDWATCH_ZSTD_BIN = "/nonexistent/zstd";
+  process.env.PATH = join(tempDir("spendwatch-empty-path-"), "no-zstd-here");
+  try {
+    return await run();
+  } finally {
+    if (savedZstd === undefined) delete process.env.SPENDWATCH_ZSTD_BIN;
+    else process.env.SPENDWATCH_ZSTD_BIN = savedZstd;
+    if (savedPath === undefined) delete process.env.PATH;
+    else process.env.PATH = savedPath;
+  }
+}
+
+async function withCapturedStderr<T>(run: () => Promise<T>): Promise<{ result: T; stderr: string }> {
+  const lines: string[] = [];
+  const original = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: any) => {
+    lines.push(String(chunk));
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    return { result: await run(), stderr: lines.join("") };
+  } finally {
+    process.stderr.write = original;
+  }
 }
 
 async function exported(roots: Array<{ path: string; account?: string }>) {
@@ -80,5 +116,74 @@ describe("Codex quota history export", () => {
 
     const result = await exported([{ path: sessions }]);
     expect(result.records).toMatchObject([{ account: "Codex profile: primary (unverified)" }]);
+  });
+
+  test("exports compressed .jsonl.zst rollouts alongside plain ones", async () => {
+    const home = tempDir("spendwatch-capacity-export-");
+    const sessions = join(home, ".codex", "sessions");
+    mkdirSync(sessions, { recursive: true });
+    const newer = "2026-10-20T12:00:00.000Z";
+    writeFileSync(join(sessions, "plain.jsonl"), quotaLine());
+    compressed(join(sessions, "compressed.jsonl.zst"), quotaLine(newer));
+
+    const result = await exported([{ path: sessions }]);
+    expect(result.stats.records).toBe(2);
+    expect(result.stats.lastAt).toBe(newer);
+    expect(result.records.map((record) => record.sampledAt).sort()).toEqual([at, newer].sort());
+  });
+
+  test("skips a corrupt .jsonl.zst and exports the valid one", async () => {
+    const home = tempDir("spendwatch-capacity-export-");
+    const sessions = join(home, ".codex", "sessions");
+    mkdirSync(sessions, { recursive: true });
+    compressed(join(sessions, "valid.jsonl.zst"), quotaLine());
+    const corrupt = join(sessions, "corrupt.jsonl.zst");
+    writeFileSync(corrupt, Buffer.from("not a zstd stream at all"));
+
+    const { result, stderr } = await withCapturedStderr(() => exported([{ path: sessions }]));
+    expect(result.stats.records).toBe(1);
+    expect(result.records).toMatchObject([{ sampledAt: at }]);
+    expect(stderr).toContain(corrupt);
+    expect(stderr.toLowerCase()).toContain("skip");
+  });
+
+  test("names a rollout it cannot open instead of dropping it silently", async () => {
+    const home = tempDir("spendwatch-capacity-export-");
+    const sessions = join(home, ".codex", "sessions");
+    mkdirSync(sessions, { recursive: true });
+    writeFileSync(join(sessions, "readable.jsonl"), quotaLine());
+    const locked = join(sessions, "locked.jsonl");
+    writeFileSync(locked, quotaLine("2026-10-21T12:00:00.000Z"));
+    chmodSync(locked, 0o000);
+    try {
+      const { result, stderr } = await withCapturedStderr(() => exported([{ path: sessions }]));
+      expect(result.records).toMatchObject([{ sampledAt: at }]);
+      expect(stderr).toContain(`skipped ${locked}`);
+      expect(stderr).toContain("skipped 1 unreadable file");
+    } finally {
+      chmodSync(locked, 0o600);
+    }
+  });
+
+  test("throws when compressed rollouts exist but no usable zstd is available", async () => {
+    const home = tempDir("spendwatch-capacity-export-");
+    const sessions = join(home, ".codex", "sessions");
+    mkdirSync(sessions, { recursive: true });
+    compressed(join(sessions, "compressed.jsonl.zst"), quotaLine());
+
+    await expect(
+      withNoUsableZstd(() => exported([{ path: sessions }])),
+    ).rejects.toThrow(/zstd/i);
+  });
+
+  test("exports plain files without zstd", async () => {
+    const home = tempDir("spendwatch-capacity-export-");
+    const sessions = join(home, ".codex", "sessions");
+    mkdirSync(sessions, { recursive: true });
+    writeFileSync(join(sessions, "rollout.jsonl"), quotaLine());
+
+    const result = await withNoUsableZstd(() => exported([{ path: sessions }]));
+    expect(result.stats.records).toBe(1);
+    expect(result.records).toMatchObject([{ sampledAt: at }]);
   });
 });

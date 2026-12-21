@@ -49,6 +49,26 @@ from logd`).
 The cache holds roughly the decoded size of the archives in the longest report
 window. On Studio in November 2026 that was about 15 to 20 GB.
 
+## Quota-history export
+
+The capacity-history export (`capacity-history-export`, in
+`src/capacity-export.ts`) does not use the decoded cache above. It runs
+`rg --search-zip` over both `*.jsonl` and `*.jsonl.zst` in one scan and
+streams the matching lines, decoding each archive in memory as it is read.
+A cache would keep all archives decoded on disk (about 15 to 20 GB on
+Studio) for an export that runs several times a day over every archive,
+so no temporary or decoded files are written for it.
+
+The export resolves a `zstd` binary from `SPENDWATCH_ZSTD_BIN` when that
+names a file called `zstd`, then from `PATH`, then `/opt/homebrew/bin/zstd`,
+then `/usr/local/bin/zstd`, and puts its directory first on the `PATH` it
+passes to ripgrep. An override that names a missing file counts as no
+decoder; it does not fall back to another copy. When compressed rollouts are present and no usable
+`zstd` is found, the export fails: a decoder fault affects every archive.
+With only plain files, the export works without `zstd`. One unreadable
+archive is skipped with one stderr line naming the file and the reason,
+plus a summary count, and the rest of the export still runs.
+
 ## Unreadable archives
 
 One archive that cannot be read is skipped, and the rest of the export still
