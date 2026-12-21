@@ -16,7 +16,7 @@ const LEDGER = /^speech-usage-\d{4}-\d{2}\.jsonl$/;
  * Malformed lines and `ok:false` calls are skipped (a failed call is usually not billed; the apps keep it in the
  * ledger as evidence, Spendwatch counts neither its cost nor it as a request).
  */
-export function collectAppSpeech(dir: string, sinceMs: number, account?: string, project?: string): SourceFile[] {
+export function collectAppSpeech(dir: string, sinceMs: number, account?: string, project?: string, app?: string): SourceFile[] {
   if (!existsSync(dir)) return [];
   // One map for the whole directory, oldest file first: an id seen twice (a re-append after a crash) keeps its
   // last line, whichever monthly file holds it.
@@ -40,6 +40,8 @@ export function collectAppSpeech(dir: string, sinceMs: number, account?: string,
   for (const { raw, record, path } of byId.values()) {
     const ts = Date.parse(record.ts);
     if (ts < sinceMs) continue;
+    // One status per app: a directory holding both apps' ledgers must not merge them into one `all` report.
+    if (app && record.app !== app) continue;
     if (!inProject(record.app, project)) continue;
     const events = speechEvents(record);
     files.push({

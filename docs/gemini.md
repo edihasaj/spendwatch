@@ -87,8 +87,13 @@ call to any total.
 Google moved Gemini subscriptions to the Antigravity CLI (`agy`), and T3's
 Antigravity providers run it under per-instance app-data homes. Neither leaves
 records in the layout `src/gemini.ts` reads, so `src/antigravity-usage.ts`
-collects them separately and the `gemini` source reports them together with the
-CLI's own sessions and the gateway ledger rows.
+collects them separately, as the `antigravity` source — never folded into the
+`gemini` source. The two archive as separate labels (`gemini` for the CLI and
+gateway rows, `antigravity` for `agy` stores), so a month holding both never
+reports as `all` and is never stored twice. Asking for `gemini` alone still
+includes the default Antigravity homes; a config names an `antigravity` root
+instead, and a config naming only Gemini roots disables the Antigravity
+defaults as before.
 
 **Where the stores live.** One SQLite file (WAL mode) per conversation, in a
 `conversations/` directory:
