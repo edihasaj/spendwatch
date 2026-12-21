@@ -1,5 +1,6 @@
-import { existsSync, realpathSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { basename, delimiter, dirname, join } from "node:path";
 import { defaultCodexRoots } from "./sources";
 
 const UNKNOWN_CODEX_ACCOUNT = "Unknown Codex account";
@@ -36,6 +37,8 @@ export interface CapacityExportRoot {
 export interface CapacityExportOptions {
   roots?: CapacityExportRoot[];
   write?: (text: string) => void;
+  /** Override the ripgrep binary. An empty string forces "not found". */
+  rgBin?: string;
 }
 
 function accountForRoot(root: CapacityExportRoot): string {
@@ -69,41 +72,225 @@ function eventWindows(rateLimits: any): ExportWindow[] {
   return windows;
 }
 
-function ripgrepBinary(): string | undefined {
-  return ["/opt/homebrew/bin/rg", "/usr/local/bin/rg"].find(existsSync);
+function ripgrepBinary(override?: string): string | undefined {
+  if (override !== undefined) return override || undefined;
+  const fromPaths = ["/opt/homebrew/bin/rg", "/usr/local/bin/rg"].find(existsSync);
+  if (fromPaths) return fromPaths;
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    if (!dir) continue;
+    const candidate = join(dir, "rg");
+    if (existsSync(candidate)) return candidate;
+  }
+  return undefined;
 }
 
-async function sessionEvents(path: string): Promise<SessionEvent[]> {
-  const rg = ripgrepBinary();
-  if (!rg || !existsSync(path)) return [];
-  const process = Bun.spawn([
+const usableZstdCache = new Map<string, boolean>();
+
+function isUsableZstd(candidate: string): boolean {
+  const cached = usableZstdCache.get(candidate);
+  if (cached !== undefined) return cached;
+  // A file can exist without being a runnable decoder (not executable, a
+  // directory, a script that exits nonzero). A broken "zstd" makes ripgrep
+  // drop every archive silently, so probe it instead of trusting existence.
+  const result = spawnSync(candidate, ["--version"], { timeout: 3000, stdio: "ignore" });
+  const usable = result.status === 0;
+  usableZstdCache.set(candidate, usable);
+  return usable;
+}
+
+function zstdBinary(): string | undefined {
+  const override = process.env.SPENDWATCH_ZSTD_BIN?.trim();
+  if (override && basename(override) === "zstd") {
+    // Authoritative only for a `zstd` name: a missing or unusable override
+    // means no decoder, rather than silently falling back to another copy.
+    // Overrides with other names are ignored and the normal lookup runs.
+    return existsSync(override) && isUsableZstd(override) ? override : undefined;
+  }
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    if (!dir) continue;
+    const candidate = join(dir, "zstd");
+    if (existsSync(candidate) && isUsableZstd(candidate)) return candidate;
+  }
+  return ["/opt/homebrew/bin/zstd", "/usr/local/bin/zstd"].find(
+    (candidate) => existsSync(candidate) && isUsableZstd(candidate),
+  );
+}
+
+type TreeScan = "found" | "none" | "unknown";
+
+/** Walk a tree following symlinked directories. An unreadable directory
+ *  means rollouts may exist, so it reports "unknown", never "none". */
+function scanForRollouts(path: string, matches: (name: string) => boolean): TreeScan {
+  try {
+    if (!statSync(path).isDirectory()) return matches(basename(path)) ? "found" : "none";
+  } catch {
+    return "unknown";
+  }
+  const visited = new Set<string>();
+  const walk = (dir: string): TreeScan => {
+    let real: string;
+    try {
+      real = realpathSync(dir);
+    } catch {
+      return "unknown";
+    }
+    if (visited.has(real)) return "none";
+    visited.add(real);
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return "unknown";
+    }
+    for (const entry of entries) {
+      if (matches(entry.name)) return "found";
+      const child = join(dir, entry.name);
+      let isDirectory: boolean;
+      try {
+        isDirectory = statSync(child).isDirectory();
+      } catch {
+        return "unknown";
+      }
+      if (isDirectory) {
+        const result = walk(child);
+        if (result !== "none") return result;
+      }
+    }
+    return "none";
+  };
+  return walk(path);
+}
+
+function mayHaveCompressedRollout(path: string): boolean {
+  return scanForRollouts(path, (name) => name.endsWith(".jsonl.zst")) !== "none";
+}
+
+function parseEventLine(line: string, events: SessionEvent[]): void {
+  if (!line) return;
+  try {
+    const parsed = JSON.parse(line);
+    const sampledAt = parsed?.timestamp;
+    const rateLimits = parsed?.payload?.rate_limits;
+    if (typeof sampledAt !== "string" || !rateLimits || rateLimits.limit_id !== "codex") return;
+    const windows = eventWindows(rateLimits);
+    if (!Number.isFinite(Date.parse(sampledAt)) || !windows.length) return;
+    events.push({
+      sampledAt,
+      plan: typeof rateLimits.plan_type === "string" ? rateLimits.plan_type : "unknown",
+      windows,
+    });
+  } catch {}
+}
+
+function skippedFromStderr(text: string): Array<{ path: string; reason: string }> {
+  const skipped: Array<{ path: string; reason: string }> = [];
+  const seen = new Set<string>();
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    // rg reports a file it cannot read on one line ("rg: <path>: Permission denied"),
+    // and a failed decompression as a header line followed by the decoder's output.
+    const single = lines[i].match(/^rg: (\/.+?): (\S.*)$/);
+    if (single) {
+      if (!seen.has(single[1])) {
+        seen.add(single[1]);
+        skipped.push({ path: single[1], reason: single[2] });
+      }
+      continue;
+    }
+    const match = lines[i].match(/^rg: (.+?):\s*$/);
+    if (!match || seen.has(match[1])) continue;
+    seen.add(match[1]);
+    let reason = "unreadable archive";
+    for (let j = i + 1; j < lines.length; j++) {
+      if (lines[j].startsWith("rg: ")) break;
+      const next = lines[j].trim();
+      if (!next || /^[-=]+$/.test(next)) continue;
+      // Decoder output repeats the path ("<path> : Read error (39) : ...",
+      // or "zstd: <path>: ..."); keep only the reason after the path.
+      const spaced = next.match(/^.+ : (.+)$/);
+      const detail = next.match(/^(?:zstd|gzip|bzip2|xz|lz4|lzma|brotli): .+?: (.+)$/);
+      reason = spaced ? spaced[1] : detail ? detail[1] : next;
+      break;
+    }
+    skipped.push({ path: match[1], reason });
+  }
+  return skipped;
+}
+
+async function sessionEvents(path: string, rgOverride?: string): Promise<SessionEvent[]> {
+  if (!existsSync(path)) return [];
+  const rg = ripgrepBinary(rgOverride);
+  if (!rg) {
+    if (scanForRollouts(path, (name) => name.endsWith(".jsonl") || name.endsWith(".jsonl.zst")) !== "none") {
+      throw new Error(`capacity-history-export: ripgrep (rg) not found, but rollout files exist under ${path}`);
+    }
+    return [];
+  }
+  const zstd = zstdBinary();
+  // Stream-decode with rg --search-zip instead of the decoded cache in
+  // src/codex-compressed-rollouts.ts: this export runs several times a day
+  // over every archive, and a cache would keep all archives decoded on disk.
+  // Walking the tree is only needed to tell "no decoder" from "nothing to decode".
+  if (!zstd && mayHaveCompressedRollout(path)) {
+    throw new Error(
+      `capacity-history-export: cannot read compressed Codex rollouts under ${path}: no usable zstd decoder found (set SPENDWATCH_ZSTD_BIN to a zstd binary)`,
+    );
+  }
+  const args = [
     rg,
+    "--no-config",
     "--no-heading",
     "--no-filename",
     "--fixed-strings",
+    ...(zstd ? ["--search-zip"] : []),
     "--glob",
     "*.jsonl",
+    ...(zstd ? ["--glob", "*.jsonl.zst"] : []),
     '"rate_limits"',
     path,
-  ], { stdout: "pipe", stderr: "ignore" });
-  const text = await new Response(process.stdout).text();
-  await process.exited;
+  ];
+  const child = Bun.spawn(args, {
+    stdout: "pipe",
+    stderr: "pipe",
+    ...(zstd
+      ? { env: { ...process.env, PATH: [dirname(zstd), process.env.PATH].filter(Boolean).join(delimiter) } }
+      : {}),
+  });
+  const stderrText = new Response(child.stderr).text();
   const events: SessionEvent[] = [];
-  for (const line of text.split("\n")) {
-    if (!line) continue;
-    try {
-      const parsed = JSON.parse(line);
-      const sampledAt = parsed?.timestamp;
-      const rateLimits = parsed?.payload?.rate_limits;
-      if (typeof sampledAt !== "string" || !rateLimits || rateLimits.limit_id !== "codex") continue;
-      const windows = eventWindows(rateLimits);
-      if (!Number.isFinite(Date.parse(sampledAt)) || !windows.length) continue;
-      events.push({
-        sampledAt,
-        plan: typeof rateLimits.plan_type === "string" ? rateLimits.plan_type : "unknown",
-        windows,
-      });
-    } catch {}
+  const decoder = new TextDecoder();
+  let pending = "";
+  for await (const chunk of child.stdout) {
+    pending += decoder.decode(chunk, { stream: true });
+    let newline: number;
+    while ((newline = pending.indexOf("\n")) >= 0) {
+      parseEventLine(pending.slice(0, newline), events);
+      pending = pending.slice(newline + 1);
+    }
+  }
+  pending += decoder.decode();
+  if (pending) parseEventLine(pending, events);
+  await child.exited;
+  const stderr = await stderrText;
+  const skipped = skippedFromStderr(stderr);
+  // A partial scan must never look like a complete export: a signal kill or
+  // an error exit with no per-file skip to explain it is a failure, not a
+  // warning. Exit 2 with parsed skips, and exits 0/1, are normal.
+  if (child.signalCode != null) {
+    throw new Error(
+      `capacity-history-export: ripgrep was killed by signal ${child.signalCode} while scanning ${path}: ${stderr.trim().slice(0, 500)}`,
+    );
+  }
+  if (typeof child.exitCode === "number" && child.exitCode >= 2 && !skipped.length) {
+    throw new Error(
+      `capacity-history-export: ripgrep exited ${child.exitCode} while scanning ${path}: ${stderr.trim().slice(0, 500)}`,
+    );
+  }
+  for (const entry of skipped) {
+    process.stderr.write(`capacity-history-export: skipped or partly read ${entry.path}: ${entry.reason}\n`);
+  }
+  if (skipped.length) {
+    process.stderr.write(`capacity-history-export: skipped ${skipped.length} unreadable file${skipped.length === 1 ? "" : "s"}\n`);
   }
   return events;
 }
@@ -135,7 +322,7 @@ export async function exportCapacityHistory(device: string, options: CapacityExp
       }
       if (eventPaths.has(canonical)) continue;
       eventPaths.add(canonical);
-      for (const event of await sessionEvents(path)) {
+      for (const event of await sessionEvents(path, options.rgBin)) {
         records.push({
           provider: "codex",
           account,

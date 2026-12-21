@@ -232,7 +232,7 @@ usage: spendwatch [report|watch|limits|guard|route|run|eval|capacity|capacity-cu
   server            serve the dashboard and deliver background Web Push alerts
   push-test         send a background test to every enrolled browser
   capacity-history-export
-                    export recoverable Codex quota history as sanitized JSONL
+                    export recoverable Codex quota history (plain and .jsonl.zst rollouts) as sanitized JSONL
   account add       connect Codex or Claude using official auth
 
 options:
