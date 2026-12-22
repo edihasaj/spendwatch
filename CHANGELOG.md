@@ -3,7 +3,8 @@
 ## Unreleased
 - Answer the upload watermark from its own index. A device with old or no session-log samples made PostgreSQL walk the
   whole quota history (35 seconds for 3.7 million rows), so the request failed after 15 seconds (SPENDWATCH-4).
-- Report a lost database connection from the capacity monitor only when it lasts four polls. One dropped connection
+- Report a lost database connection from the capacity monitor only when it lasts four polls or keeps
+  returning (ten times in 30 minutes). One dropped connection
   already healed on the next poll but was reported every time (SPENDWATCH-5). See `docs/managed-database.md`.
 - Read compressed `.jsonl.zst` Codex rollouts in the quota-history export, via streaming `rg --search-zip` instead of the decoded cache, so older sessions contribute again; a corrupt archive is skipped and a missing `zstd` decoder fails the export only when compressed rollouts exist. See `docs/codex-compressed-rollouts.md`.
 - Report Antigravity (`agy`) usage as its own `antigravity` source instead of folding it into `gemini`. A month holding both Gemini CLI and Antigravity calls used to report as `all`, so the archive kept both the earlier `:antigravity` row and the new `:all` row and counted the same calls twice; both now archive under stable labels. `--agent antigravity` selects it on its own (asking for `gemini` alone still includes the default Antigravity homes), and a config can name an `antigravity` root — naming only Gemini roots still disables the Antigravity defaults. A speech ledger directory holding both apps' records now splits by app instead of merging into `all`.

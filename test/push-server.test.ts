@@ -383,6 +383,39 @@ describe("capacity monitor managed failure classes", () => {
     }
   });
 
+  test("a flapping connection still reports, at most once per window", () => {
+    let now = 0;
+    const policy = new MonitorFailurePolicy({ now: () => now });
+    const reports: number[] = [];
+    for (let poll = 0; poll < 480; poll++, now += 15_000) { // two hours, every fourth poll succeeds
+      if (poll % 4 === 3) policy.succeeded();
+      else if (policy.note("observe", new ManagedDatabaseError("08006", true, true)).report) reports.push(now);
+    }
+    expect(reports.length).toBeGreaterThanOrEqual(3);
+    expect(reports.length).toBeLessThanOrEqual(4);
+    expect(reports[0]).toBeLessThan(5 * 60_000);
+
+    // The drops seen in production, a few a day, never add up.
+    const rare = new MonitorFailurePolicy({ now: () => now });
+    for (let drop = 0; drop < 40; drop++, now += 60 * 60_000) {
+      expect(rare.note("observe", new ManagedDatabaseError("57014", true, true)).report).toBe(false);
+      rare.succeeded();
+    }
+  });
+
+  test("a connection outage that lasts reminds once per interval", () => {
+    let now = 0;
+    const policy = new MonitorFailurePolicy({ now: () => now });
+    const reports: boolean[] = [];
+    for (let poll = 0; poll < 360; poll++, now += 15_000) {
+      const decision = policy.note("observe", new ManagedDatabaseError("08001", true, true));
+      if (decision.report) reports.push(decision.reminder);
+      if (poll === 3) expect(monitorFailureLine(decision)).toContain("lost connection 4/4");
+    }
+    expect(reports[0]).toBe(false);
+    expect(reports.slice(1)).toEqual([true, true]);
+  });
+
   test("a statement the server cancelled still reports on its first failure", async () => {
     const capacityPath = file("capacity.json");
     writeFileSync(capacityPath, VALID_CAPACITY);

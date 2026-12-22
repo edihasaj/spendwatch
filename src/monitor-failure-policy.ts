@@ -52,6 +52,11 @@ export type MonitorFailureCategory =
 
 /** Consecutive contended polls before the condition is treated as sustained. */
 export const CONTENTION_ESCALATION_THRESHOLD = 4;
+/**
+ * Lost connections inside one `reminderMs` that count as an outage even when good polls separate
+ * them: a link that drops three polls out of four never reaches the consecutive threshold.
+ */
+export const LOST_CONNECTION_WINDOW_LIMIT = 10;
 /** One reminder per episode per this interval, for as long as the episode lasts. */
 export const MONITOR_REMINDER_MS = 30 * 60_000;
 
@@ -202,6 +207,8 @@ export class MonitorFailurePolicy {
    * Keyed by `stage:category`, so at most stages × categories entries can ever exist.
    */
   private readonly lastReportAtMs = new Map<string, number>();
+  /** Recent lost connections per stage. Survives `succeeded()`; never longer than the limit. */
+  private readonly lostAtMs = new Map<MonitorStage, number[]>();
   private startedAtMs?: number;
   private lastReminderAtMs?: number;
   private episodeFailures = 0;
@@ -225,7 +232,8 @@ export class MonitorFailurePolicy {
     // One gate for everything that heals by itself: another writer has it (native SQLite's
     // locked/busy, the managed backend's 55P03), or the connection was lost. Any other failure
     // breaks the run, as the old rule did.
-    const gated = classified.contention || isLostConnection(error);
+    const lost = isLostConnection(error);
+    const gated = classified.contention || lost;
     const state = this.stages.get(stage)
       ?? { attempts: 0, reported: false, consecutiveContention: 0, escalatedOnce: false };
     state.attempts++;
@@ -241,6 +249,12 @@ export class MonitorFailurePolicy {
       escalated = consecutive === CONTENTION_ESCALATION_THRESHOLD && previous !== CONTENTION_ESCALATION_THRESHOLD;
       if (consecutive === CONTENTION_ESCALATION_THRESHOLD) state.escalatedOnce = true;
       state.consecutiveContention = consecutive;
+      if (lost) {
+        const recent = [...(this.lostAtMs.get(stage) ?? []), now]
+          .filter((at) => now - at < this.reminderMs).slice(-LOST_CONNECTION_WINDOW_LIMIT);
+        this.lostAtMs.set(stage, recent);
+        if (recent.length === LOST_CONNECTION_WINDOW_LIMIT) state.escalatedOnce = true;
+      }
     } else {
       state.consecutiveContention = 0; // mixed errors cannot be added up towards the fourth
     }
@@ -296,6 +310,7 @@ export class MonitorFailurePolicy {
     this.episodeFailures = 0;
     this.episodeReports = 0;
     // `lastReportAtMs` is kept on purpose: the cross-episode rate bound is the whole point.
+    // `lostAtMs` is kept so that a flapping connection still adds up to an outage.
   }
 
   snapshot(): { episodeFailures: number; episodeReports: number } {
@@ -311,8 +326,8 @@ export function monitorFailureLine(decision: MonitorFailureDecision): string {
   const identity = `${decision.category}${decision.code ? ` ${decision.code}` : ""}`;
   const parts = [`push monitor: capacity check failed at ${decision.stage} (${identity})`];
   if (decision.attempts > 1) parts.push(`attempt ${String(decision.attempts)}`);
-  if (decision.contention) {
-    parts.push(`contention ${String(decision.consecutiveContention)}/${String(CONTENTION_ESCALATION_THRESHOLD)}`);
+  if (decision.consecutiveContention > 0) {
+    parts.push(`${decision.contention ? "contention" : "lost connection"} ${String(decision.consecutiveContention)}/${String(CONTENTION_ESCALATION_THRESHOLD)}`);
   }
   parts.push(`${String(decision.episodeFailures)} failure(s) this episode`);
   parts.push(decision.reminder ? "still failing" : "retrying next poll");
