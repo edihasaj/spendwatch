@@ -191,10 +191,18 @@ class Docker:
             time.sleep(5)
         else:
             fail("push failed: " + tag)
-        digest = self.run("buildx", "imagetools", "inspect", "--format", "{{.Manifest.Digest}}", tag).stdout.strip()
-        if not digest.startswith("sha256:"):
-            fail("could not read digest of " + tag)
+        # Never ask the registry which image a tag names: a second build of the same revision reuses the tag, and
+        # Cloudflare answered with the first build's digest, so the wrong image was deployed on 22 December 2026.
+        digest = built_digest(self.run("image", "inspect", "--format", "{{json .RepoDigests}}", tag).stdout)
+        if digest is None or self.run("buildx", "imagetools", "inspect", f"{REGISTRY}@{digest}").returncode:
+            fail("the registry does not hold the image built as " + tag)
         return digest
+
+
+def built_digest(repo_digests: str) -> str | None:
+    """The digest of a local image in our registry, from Docker's RepoDigests."""
+    digests = {name.split("@")[1] for name in json.loads(repo_digests or "[]") if name.startswith(REGISTRY + "@")}
+    return digests.pop() if len(digests) == 1 else None
 
 
 def tree(root: Path) -> dict[str, str]:

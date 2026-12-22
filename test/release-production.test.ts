@@ -84,3 +84,12 @@ test("an expired Cloudflare login is renewed once and the call repeated", () => 
     release.Cloudflare().api("x"), calls)[-2:])([])`.replace(/\n\s*/g, " ");
   expect(release(program, {})).toEqual(["fine", ["Bearer stale", "Bearer fresh"]]);
 });
+
+test("a release deploys the image it built, not the one a tag names", () => {
+  const registry = release("release.REGISTRY", {}) as string;
+  const digest = (names: string[]) => release("release.built_digest(json.dumps(data))", names);
+  expect(digest([`${registry}@sha256:new`])).toBe("sha256:new");
+  expect(digest(["other/image@sha256:x", `${registry}@sha256:new`])).toBe("sha256:new");
+  expect(digest([`${registry}@sha256:old`, `${registry}@sha256:new`])).toBeNull();
+  expect(digest([])).toBeNull();
+});

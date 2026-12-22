@@ -45,7 +45,9 @@ What it does:
    `validator.Dockerfile`, and pushes both with a 15-minute registry credential.
    The last build stage copies all files into one layer and restores the running
    image's configuration. The script stops before the push if the configuration
-   differs, the CLI does not start or the image unpacks to more than 2 GB.
+   differs, the CLI does not start or the image unpacks to more than 2 GB. It
+   deploys the digest of the image it built, because a tag can still name an
+   earlier build of the same revision.
 4. Writes the new digests into the private Wrangler config (keeping a
    `.before-<revision>` copy for rollback), updates the `release.ts` pin, runs
    `wrangler deploy --keep-vars`, then suspends, waits 160 seconds and resumes.
