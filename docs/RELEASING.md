@@ -1,5 +1,5 @@
 ---
-summary: "One command that proves, and if needed performs, a Spendwatch production release as an overlay on the running image."
+summary: "One command that proves, and if needed performs, a Spendwatch production release as a single-layer image built from the running one."
 read_when:
   - Releasing a merged Spendwatch change to the Cloudflare production runtime.
   - Checking whether a merged change is live.
@@ -9,7 +9,8 @@ read_when:
 
 Production runs from a prebuilt image that is released as an **overlay on the
 running image**, never rebuilt from `master` or from `runtime/` (an older image
-can carry source that `master` has since changed). The manager runbook
+can carry source that `master` has since changed). The finished files are then
+copied into **one layer**, so releases do not stack up. The manager runbook
 `docs/spendwatch-cloudflare-2026-10-16.md` records each release.
 
 ```bash
@@ -42,12 +43,25 @@ What it does:
 3. Overlays the differing files (mode 0644), updates their manifest hashes,
    rebuilds the compiled CLI, repackages the validator with the manager's
    `validator.Dockerfile`, and pushes both with a 15-minute registry credential.
+   The last build stage copies all files into one layer and restores the running
+   image's configuration. The script stops before the push if the configuration
+   differs, the CLI does not start or the image unpacks to more than 2 GB.
 4. Writes the new digests into the private Wrangler config (keeping a
    `.before-<revision>` copy for rollback), updates the `release.ts` pin, runs
    `wrangler deploy --keep-vars`, then suspends, waits 160 seconds and resumes.
 5. Polls `status` until the runtime reports the new revision, then runs
    `spendwatch_control.py production verify` (seven routes, anonymous denial,
    notification identity).
+
+If Cloudflare says the image can never fit the runtime's disk, or cannot pull it
+for about three minutes, the script reverts the container rollout, restores the
+Wrangler config and the `release.ts` pin, deploys the Worker again, resumes the
+previous version and exits non-zero. A rollback by hand needs the same steps.
+Deploying the old Worker config is not enough: Cloudflare keeps starting the
+broken image until its rollout is reverted with
+`POST /containers/applications/<id>/rollouts/<rollout>` and `{"action":"revert"}`.
+On 22 December 2026 the 199th layer made the image too large to unpack, and
+production was down for 27 minutes.
 
 The receipt is one JSON object. Exit status is non-zero unless the runtime is
 ready on the expected revision, `verify` passed and the rollout is `completed`.
@@ -63,8 +77,3 @@ token from `wrangler auth token`. Run the script with Homebrew's `python3`
 3.9 cannot import `datetime.UTC` in the manager's `spendwatch_control.py`. The
 deploy step runs `wrangler` from `configs/spendwatch-cloudflare/node_modules`
 in the manager repo, so run `npm ci` there once on a new Mac.
-
-Status: the proof path and the overlay detection ran against production on
-5 December 2026. The deploy path performs the same steps that released
-`2caccbe` by hand that day, but it has not yet run end to end, so read its first
-receipt before relying on it.
