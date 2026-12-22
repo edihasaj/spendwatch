@@ -1,3 +1,4 @@
+import { CAPACITY_WATERMARK_QUERY } from "./capacity-db";
 import { resolve, sep } from "node:path";
 import webpush from "web-push";
 import { NOTIFICATION_BADGE, NOTIFICATION_ICON } from "./branding";
@@ -241,7 +242,7 @@ export async function serveDashboard(options: DashboardServerOptions): Promise<n
         const device = url.searchParams.get("device") ?? "";
         if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(device)) return json({ error: "invalid device" }, 400);
         const row = readWithReconnect(() => capacityPolls.use((polls) => polls.db.query<{ sampled_at_ms: number }, [string]>(
-          "SELECT sampled_at_ms FROM capacity_history WHERE source='codex-session-log' AND devices=? ORDER BY sampled_at_ms DESC LIMIT 1",
+          CAPACITY_WATERMARK_QUERY,
         ).get(JSON.stringify([device]))));
         httpFailures.succeeded(route);
         return json({ afterMs: Math.max(0, (row?.sampled_at_ms ?? 0) - 2 * 86_400_000) });
