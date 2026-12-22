@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { importCapacityHistory, loadCapacityHistory, openCapacityDatabase, writeCapacitySnapshot } from "../src/capacity-db";
+import { CAPACITY_WATERMARK_QUERY, importCapacityHistory, loadCapacityHistory, openCapacityDatabase, writeCapacitySnapshot } from "../src/capacity-db";
 import { renderHistoryHtml } from "../src/history";
 import { renderLimitsHtml, type CodexLimitAccount } from "../src/limits";
 import { attachSessionEquivalentForecasts } from "../src/session-equivalents";
@@ -66,6 +66,16 @@ describe("capacity history", () => {
     expect(legacy).toMatchObject({ sampleCount: 2, points: [{ value: 32 }] });
     expect(history.series.find((series) => series.account === "boundaries@example.com")?.sampleCount).toBe(6);
     expect(history.sampleCount).toBe(12);
+  });
+
+  test("the upload watermark reads its own index instead of walking the history by time", () => {
+    const db = openCapacityDatabase(join(tempDir("spendwatch-watermark-"), "history.db"));
+    try {
+      const plan = db.query<{ detail: string }, [string]>("EXPLAIN QUERY PLAN " + CAPACITY_WATERMARK_QUERY)
+        .all(JSON.stringify(["m2"])).map((row) => row.detail).join("; ");
+      expect(plan).toContain("idx_capacity_history_source_devices (source=? AND devices=?)");
+      expect(plan).not.toContain("TEMP B-TREE");
+    } finally { db.close(); }
   });
 
   test("stores live and imported samples idempotently", async () => {

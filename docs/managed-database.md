@@ -119,8 +119,17 @@ An unchanged poll leaves it in place. A `55P03` at
 declines before `BEGIN`. PostgreSQL's own `55P03` from a statement lock failure
 carries category `managed-lock-contention`. Both share the fourth-consecutive-poll
 gate. Historical events that use the older category do not identify the lock.
+A connection that was lost or never answered (the managed layer marks it both `transport` and
+`transient`) uses the same fourth-poll gate and 30-minute bound: a single drop between Cloudflare
+and the database heals on the next tick and only shows in the log, while an outage of about a
+minute reports. A `57014` that the server raised is a slow statement and still reports at once.
 GlitchTip intake receives the stage and category together in the `operation`
 tag and the SQLSTATE in `error_code`.
+
+`/api/managed-watermark` reads the newest session-log sample of one device through
+`idx_capacity_history_source_devices`. On a large managed archive, create a new index with
+`CREATE INDEX CONCURRENTLY` before the release that declares it: the release's own
+`CREATE INDEX IF NOT EXISTS` then finds it, instead of blocking writers while it builds.
 
 HTTP requests use the same classification (`src/http-failure.ts`). The capacity
 page, `/api/managed-health` and `/api/managed-watermark` are idempotent reads, so

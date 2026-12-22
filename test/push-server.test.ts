@@ -362,6 +362,37 @@ describe("capacity monitor managed failure classes", () => {
     pushes.close();
   });
 
+  test("one lost connection that heals never reports; a sustained loss reports once", async () => {
+    const capacityPath = file("capacity.json");
+    writeFileSync(capacityPath, VALID_CAPACITY);
+    for (const code of ["57014", "08006", "08001"]) {
+      let lost = true;
+      const h = drive({
+        capacityPath,
+        store: fakeStore({ observe: () => { if (lost) throw new ManagedDatabaseError(code, true, true); } }),
+      });
+      await tick(h, CONTENTION_ESCALATION_THRESHOLD - 1);
+      expect(h.reports).toEqual([]);
+      expect(h.lines).toHaveLength(1);       // the log still shows the first one
+      lost = false;
+      await h.tick();
+      lost = true;
+      await tick(h, CONTENTION_ESCALATION_THRESHOLD + 6);
+      expect(h.reports).toHaveLength(1);
+      expect(h.reports[0]).toMatchObject({ stage: "observe", code, contention: false, escalated: true });
+    }
+  });
+
+  test("a statement the server cancelled still reports on its first failure", async () => {
+    const capacityPath = file("capacity.json");
+    writeFileSync(capacityPath, VALID_CAPACITY);
+    const h = drive({
+      capacityPath, store: fakeStore({ observe: () => { throw new ManagedDatabaseError("57014"); } }),
+    });
+    await h.tick();
+    expect(h.reports.map((decision) => decision.category)).toEqual(["managed-timeout"]);
+  });
+
   test("only an exact SQLSTATE becomes a code", () => {
     expect(classifyMonitorError(new ManagedDatabaseError("not a code!")))
       .toEqual({ category: "managed-server", contention: false });

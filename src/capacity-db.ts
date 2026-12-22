@@ -30,6 +30,8 @@ CREATE INDEX IF NOT EXISTS idx_capacity_history_account
   ON capacity_history(provider, account, window_kind, sampled_at_ms);
 CREATE INDEX IF NOT EXISTS idx_capacity_history_account_nocase
   ON capacity_history(provider, account COLLATE NOCASE, window_kind, sampled_at_ms);
+CREATE INDEX IF NOT EXISTS idx_capacity_history_source_devices
+  ON capacity_history(source, devices, sampled_at_ms);
 
 CREATE TABLE IF NOT EXISTS capacity_account_history (
   sample_key TEXT PRIMARY KEY,
@@ -62,6 +64,14 @@ CREATE TABLE IF NOT EXISTS capacity_retention (
   updated_at TEXT NOT NULL
 );
 `;
+
+/**
+ * The newest session-log sample of one device, asked by `/api/managed-watermark` before an upload.
+ * It relies on idx_capacity_history_source_devices: with only the time index, a device whose last
+ * sample is old or missing walks the whole table backwards (3.7 million rows, 35 seconds).
+ */
+export const CAPACITY_WATERMARK_QUERY =
+  "SELECT sampled_at_ms FROM capacity_history WHERE source='codex-session-log' AND devices=? ORDER BY sampled_at_ms DESC LIMIT 1";
 
 interface HistoricalWindowInput {
   kind?: unknown;
