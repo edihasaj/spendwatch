@@ -261,7 +261,7 @@ export function codexBinary(
   return candidates.find(exists) ?? "codex";
 }
 
-async function liveProfileCapacity(profileHome: string, now: number): Promise<CapacityResult | undefined> {
+export async function liveProfileCapacity(profileHome: string, now: number): Promise<CapacityResult | undefined> {
   const child = Bun.spawn([codexBinary(), "app-server", "--stdio"], {
     env: { ...process.env, CODEX_HOME: profileHome },
     stdin: "pipe",
@@ -311,10 +311,14 @@ async function liveProfileCapacity(profileHome: string, now: number): Promise<Ca
     });
     await waitFor([1]);
     await write({ method: "initialized" });
-    await write({ id: 2, method: "account/read", params: { refreshToken: true } });
-    await write({ id: 3, method: "account/rateLimits/read", params: null });
-    await waitFor([2, 3]);
-    for (const id of [2, 3]) {
+    // One at a time. app-server answers requests concurrently, so a quota read sent together
+    // with the refresh used the login's expired token and came back 401 every time it ran out.
+    for (const [id, method, params] of [
+      [2, "account/read", { refreshToken: true }],
+      [3, "account/rateLimits/read", null],
+    ] as const) {
+      await write({ id, method, params });
+      await waitFor([id]);
       const error = responses.get(id)?.error?.message;
       if (typeof error === "string") throw new Error(error);
     }

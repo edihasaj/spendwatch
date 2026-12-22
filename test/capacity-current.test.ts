@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { capacityResultFromAppServer, codexBinary, paceFor } from "../src/capacity-current";
+import { capacityResultFromAppServer, codexBinary, liveProfileCapacity, paceFor } from "../src/capacity-current";
 
 const HOUR = 3_600_000;
 
@@ -220,4 +220,36 @@ test("CLI reports an unavailable shared coordinator without attempting a provide
   expect(stderr).toMatch(
     /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z codex capacity unavailable for coordinator@example\.com: capacity coordinator unavailable\n$/,
   );
+});
+
+test("reads the Codex quota only after the login refresh has finished", async () => {
+  const home = mkdtempSync(join(tmpdir(), "spendwatch-codex-refresh-"));
+  const binary = join(home, "codex");
+  // Answers like app-server: requests run concurrently, and the token stays expired until the refresh lands.
+  writeFileSync(binary, `#!${process.execPath}
+let refreshed = false;
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+for await (const line of console) {
+  const { id, method } = JSON.parse(line);
+  if (method === "initialize") send({ id, result: {} });
+  if (method === "account/read") setTimeout(() => {
+    refreshed = true;
+    send({ id, result: { account: { type: "chatgpt", email: "alex@example.com", planType: "pro" } } });
+  }, 100);
+  if (method === "account/rateLimits/read") send(refreshed
+    ? { id, result: { rateLimits: { primary: { usedPercent: 12, windowDurationMins: 10080 } } } }
+    : { id, error: { code: -32603, message: "401 Unauthorized: token_expired" } });
+}
+`);
+  chmodSync(binary, 0o755);
+  const prior = process.env.SPENDWATCH_CODEX_BIN;
+  process.env.SPENDWATCH_CODEX_BIN = binary;
+  try {
+    const result = await liveProfileCapacity(home, Date.now());
+    expect(result?.account).toBe("alex@example.com");
+    expect(result?.usage.primary?.usedPercent).toBe(12);
+  } finally {
+    if (prior === undefined) delete process.env.SPENDWATCH_CODEX_BIN;
+    else process.env.SPENDWATCH_CODEX_BIN = prior;
+  }
 });

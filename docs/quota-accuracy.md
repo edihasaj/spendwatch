@@ -22,6 +22,10 @@ model-specific pool. It never combines matching-duration windows from separate
 pools. The selected pool identifier is retained with the sanitized snapshot for
 diagnosis.
 
+The collector sends `account/read` with `refreshToken` first and reads the rate
+limits only after it answers. app-server runs requests concurrently, so sending
+both together read the quota with an expired token and returned 401.
+
 Live capacity is discovered from a profile's credential, not from its history.
 `codexCapacityProfileHomes` lists `$HOME/.codex` and `$HOME/.codex-*` directories
 that hold their own regular `auth.json`, default home first, resolved to real

@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Refresh a Codex login before reading its quota instead of at the same time. Whenever the access token ran out, the
+  quota read used the expired one, came back 401 and left the account's reading stale for up to 20 minutes.
 - Answer the upload watermark from its own index. A device with old or no session-log samples made PostgreSQL walk the
   whole quota history (35 seconds for 3.7 million rows), so the request failed after 15 seconds (SPENDWATCH-4).
 - Report a lost database connection from the capacity monitor only when it lasts four polls or keeps
