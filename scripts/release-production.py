@@ -24,8 +24,10 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Callable
 
 ACCOUNT = "ef557fd30cdf86dfadc7331fa29cf064"
 REGISTRY = f"registry.cloudflare.com/{ACCOUNT}/spendwatch-cloudflare"
@@ -34,6 +36,7 @@ HOME = Path.home()
 MANAGER = Path(os.environ.get("MANAGER_DIR", HOME / "Projects/manager"))
 WRANGLER_CONFIG = Path(os.environ.get("SPENDWATCH_WRANGLER_CONFIG",
                        HOME / ".local/state/spendwatch-completeness-repair-20261020/release/production-wrangler.private.json"))
+NODE_PATH = f"{HOME}/.local/share/node/current/bin:/opt/homebrew/bin:{os.environ['PATH']}"
 DOCKER = "/Applications/Docker.app/Contents/Resources"
 MANIFEST = ".spendwatch-source-manifest.json"
 MERGE_FILTER = "merge-capacity.jq"
@@ -48,7 +51,6 @@ RUNTIME_APP = "spendwatch-eu-spendwatchruntime"
 # The runtime's Cloudflare disk is 8 GB, the most its memory allows, and must
 # hold the pulled and the unpacked layers. The files themselves need ~0.5 GB.
 MAX_UNPACKED_BYTES = 2_000_000_000
-PULL_FAILURE_LIMIT = 10  # About three minutes; a registry hiccup recovers sooner.
 
 
 def fail(message: str) -> None:
@@ -69,10 +71,28 @@ class Cloudflare:
         request = urllib.request.Request(
             f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}/{path}", method=method,
             data=None if body is None else json.dumps(body).encode(),
-            headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json",
+            headers={"Content-Type": "application/json",
                      "User-Agent": "spendwatch-release/1"})  # Cloudflare 403s Python's default agent.
-        with urllib.request.urlopen(request, timeout=60) as response:
-            return json.load(response)["result"]
+        for attempt in (1, 2):
+            request.add_header("Authorization", f"Bearer {self.token}")
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    return json.load(response)["result"]
+            except urllib.error.HTTPError as error:
+                # The wrangler login lasts about an hour and can run out during a release.
+                if attempt == 2 or error.code not in (401, 403) or not self.refresh():
+                    raise
+
+    def refresh(self) -> bool:
+        env = {key: value for key, value in os.environ.items() if key != "CLOUDFLARE_API_TOKEN"}
+        result = run(["./node_modules/.bin/wrangler", "auth", "token", "--json"],
+                     cwd=MANAGER / "configs/spendwatch-cloudflare",
+                     env=dict(env, CLOUDFLARE_ACCOUNT_ID=ACCOUNT, PATH=NODE_PATH))
+        try:
+            self.token = json.loads(result.stdout)["token"]
+        except (ValueError, KeyError):
+            return False
+        return True
 
     def application(self, name: str) -> dict:
         found = [a for a in self.api("containers/applications") if a["name"] == name]
@@ -83,14 +103,15 @@ class Cloudflare:
     def rollout(self, app: dict) -> dict:
         return self.api(f"containers/applications/{app['id']}/rollouts")[0]
 
-    def revert_rollout(self, app: dict, digest: str) -> bool:
+    def revert_rollout(self, app: dict, digest: str) -> str | None:
         """Stop the newest rollout if it is still introducing this image."""
         rollout = self.rollout(app)
         target = str((rollout.get("target_configuration") or {}).get("image"))
         if rollout["status"] != "progressing" or not target.endswith(digest):
-            return False
+            return f"not needed, the newest rollout is {rollout['status']}"
         self.api(f"containers/applications/{app['id']}/rollouts/{rollout['id']}", "POST", {"action": "revert"})
-        return self.rollout(app)["status"] == "reverted"
+        status = self.rollout(app)["status"]
+        return None if status == "reverted" else "rollout is " + status
 
 
 class Docker:
@@ -327,32 +348,47 @@ def single_layer(config: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def image_start_error(app: dict, digest: str) -> tuple[str, bool] | None:
-    """Why Cloudflare cannot pull or unpack this image, and whether that can never succeed."""
+def image_never_starts(app: dict, digest: str) -> str | None:
+    """Cloudflare's message when this image can never fit the disk. Other pull errors may pass."""
     for error in (app.get("health") or {}).get("errors") or []:
         event = error.get("event") or {}
         details = event.get("details") or {}
-        if event.get("name") == "ImagePullError" and digest in str(details.get("image")):
-            # Cloudflare really spells it "ToSmall".
-            return str(event.get("message")), details.get("type") == "ImagePullRequestedDiskSizeToSmall"
+        # Cloudflare really spells it "ToSmall".
+        if details.get("type") == "ImagePullRequestedDiskSizeToSmall" and digest in str(details.get("image")):
+            return str(event.get("message"))
     return None
 
 
-def resume_until_ready(expected: str, check=lambda: None) -> bool:
+def resume_until_ready(expected: str, broken=lambda: None) -> str | None:
+    """Resume the runtime and wait for this revision. Returns why it did not come up, if so."""
     # The runtime answers 503 while its container is still starting, so a refused resume is retried. The revision check
     # below is the real proof either way: twice on 8 December the resume failed and the runtime came up on its own.
     for _ in range(12):
         if control("resume").get("status") in (200, 204):
             break
-        check()
+        if reason := broken():
+            return reason
         time.sleep(15)
     for _ in range(40):  # A 204 from resume is not proof; wait for the expected revision to be reported.
-        status = control("status").get("runtime", {})
+        status = control("status").get("runtime") or {}
         if status.get("ready") and status.get("revision") == expected:
-            return True
-        check()
+            return None
+        if reason := broken():
+            return reason
         time.sleep(20)
-    return False
+    return "the runtime did not become ready on revision " + expected[:12]
+
+
+def attempt_all(steps: list[tuple[str, Callable[[], object]]]) -> dict[str, str]:
+    """Run every step, also after one fails: a half-done rollback keeps production down."""
+    results = {}
+    for name, step in steps:
+        try:
+            outcome = step()
+            results[name] = "ok" if outcome in (None, True) else str(outcome)
+        except (Exception, SystemExit) as error:  # noqa: BLE001
+            results[name] = f"{type(error).__name__}: {error}"
+    return results
 
 
 def deploy(cf: Cloudflare, docker: Docker, work: Path, base: str, manifest: dict[str, str],
@@ -416,46 +452,45 @@ def deploy(cf: Cloudflare, docker: Docker, work: Path, base: str, manifest: dict
     WRANGLER_CONFIG.write_text(json.dumps(config, indent=2))
     pin_file = MANAGER / "configs/spendwatch-cloudflare/release.ts"
     pin_file.write_text(pin_file.read_text().replace(release_pin(), new_revision))
-    env = dict(os.environ, CLOUDFLARE_ACCOUNT_ID=ACCOUNT, CLOUDFLARE_API_TOKEN=cf.token,
-               PATH=f"{os.path.expanduser('~/.local/share/node/current/bin')}:/opt/homebrew/bin:{os.environ['PATH']}")
 
-    pull_failures = 0
+    def deploy_worker() -> str | None:
+        cf.application(RUNTIME_APP)  # Renews the token if it ran out.
+        env = dict(os.environ, CLOUDFLARE_ACCOUNT_ID=ACCOUNT, CLOUDFLARE_API_TOKEN=cf.token, PATH=NODE_PATH)
+        result = run(["./node_modules/.bin/wrangler", "deploy", "--config", str(WRANGLER_CONFIG), "--keep-vars"],
+                     cwd=MANAGER / "configs/spendwatch-cloudflare", env=env)
+        return "wrangler deploy failed" if result.returncode else None
 
-    def deploy_worker() -> bool:
-        return run(["./node_modules/.bin/wrangler", "deploy", "--config", str(WRANGLER_CONFIG), "--keep-vars"],
-                   cwd=MANAGER / "configs/spendwatch-cloudflare", env=env).returncode == 0
-
-    def stop_if_image_cannot_start() -> None:
-        nonlocal pull_failures
-        try:
-            error = image_start_error(cf.application(RUNTIME_APP), runtime_digest)
-        except OSError:  # A failed read says nothing about the image.
-            return
-        if error is None:
-            pull_failures = 0
-            return
-        pull_failures += 1
-        message, permanent = error
-        if not permanent and pull_failures < PULL_FAILURE_LIMIT:
-            return
-        # The Worker deploy alone does not stop a rollout: Cloudflare keeps
-        # starting the broken image until the rollout itself is reverted.
-        reverted = cf.revert_rollout(cf.application(RUNTIME_APP), runtime_digest)
+    def restore_files() -> None:
         shutil.copy2(backup, WRANGLER_CONFIG)
         pin_file.write_text(pin_file.read_text().replace(new_revision, revision_before_overlay))
-        restored = deploy_worker()
-        ready = resume_until_ready(revision_before_overlay)
-        fail(f"Cloudflare cannot start the new image: {message}. Rolled back to {revision_before_overlay[:12]}: "
-             f"rollout reverted={reverted}, Worker restored={restored}, serving={ready}")
 
-    if not deploy_worker():
-        fail("wrangler deploy failed; restore " + str(backup))
-    if control("suspend").get("status") not in (200, 204):
-        fail("protected suspend failed")
+    def broken() -> str | None:
+        try:
+            return image_never_starts(cf.application(RUNTIME_APP), runtime_digest)
+        except (OSError, SystemExit):  # A failed read says nothing about the image; the wait below still ends.
+            return None
+
+    def roll_back(reason: str) -> None:
+        # The Worker deploy alone does not stop a rollout: Cloudflare keeps
+        # starting the broken image until the rollout itself is reverted.
+        results = attempt_all([
+            ("revert rollout", lambda: cf.revert_rollout(cf.application(RUNTIME_APP), runtime_digest)),
+            ("restore config and pin", restore_files),
+            ("deploy previous Worker", deploy_worker),
+            ("resume previous revision", lambda: resume_until_ready(revision_before_overlay)),
+        ])
+        fail(f"release failed: {reason}. Rollback to {revision_before_overlay[:12]}: {results}. Config backup: {backup}")
+
+    if (failure := deploy_worker()) is not None:
+        roll_back(failure)
+    control("suspend")  # Speeds up the switch; a refusal is fine, because the wait below decides.
+    failure = None
     for _ in range(8):
         time.sleep(20)
-        stop_if_image_cannot_start()
-    resume_until_ready(new_revision, stop_if_image_cannot_start)
+        if failure := broken():
+            break
+    if failure := failure or resume_until_ready(new_revision, broken):
+        roll_back(failure)
     return {"deployed_by_this_run": True, "revision": new_revision, "runtime_image": f"{REGISTRY}@{runtime_digest}",
             "validator_image": f"{REGISTRY}@{validator_digest}", "rollback_config": str(backup)}
 

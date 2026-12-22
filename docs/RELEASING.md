@@ -53,10 +53,12 @@ What it does:
    `spendwatch_control.py production verify` (seven routes, anonymous denial,
    notification identity).
 
-If Cloudflare says the image can never fit the runtime's disk, or cannot pull it
-for about three minutes, the script reverts the container rollout, restores the
-Wrangler config and the `release.ts` pin, deploys the Worker again, resumes the
-previous version and exits non-zero. A rollback by hand needs the same steps.
+If Cloudflare says the image can never fit the runtime's disk, or the new
+revision is not ready about 15 minutes after the resume, the script reverts the
+container rollout, restores the Wrangler config and the `release.ts` pin,
+deploys the Worker again, resumes the previous version and exits non-zero. It
+runs every step even if one fails, and the receipt lists each result. An expired
+login is renewed on the way. A rollback by hand needs the same steps.
 Deploying the old Worker config is not enough: Cloudflare keeps starting the
 broken image until its rollout is reverted with
 `POST /containers/applications/<id>/rollouts/<rollout>` and `{"action":"revert"}`.
