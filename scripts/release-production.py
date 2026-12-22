@@ -5,9 +5,10 @@ The running image is the authority: its `/app/src` is compared with this commit.
 An explicitly opted-in Manager capacity merge filter is compared as well.
 No difference means the release is already live and only the proof runs.
 Otherwise the differing files (at most --max-files) are overlaid on the
-running runtime image, the validator is repackaged, both are pushed, the Worker
-is deployed, and the runtime is suspended, resumed and read back. Prints one
-JSON receipt and exits non-zero without proof. See docs/RELEASING.md.
+running runtime image and flattened to one layer, the validator is repackaged,
+both are pushed, the Worker is deployed, and the runtime is suspended, resumed
+and read back. An image Cloudflare cannot start is rolled back. Prints one JSON
+receipt and exits non-zero without proof. See docs/RELEASING.md.
 """
 from __future__ import annotations
 
@@ -23,8 +24,10 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Callable
 
 ACCOUNT = "ef557fd30cdf86dfadc7331fa29cf064"
 REGISTRY = f"registry.cloudflare.com/{ACCOUNT}/spendwatch-cloudflare"
@@ -33,16 +36,21 @@ HOME = Path.home()
 MANAGER = Path(os.environ.get("MANAGER_DIR", HOME / "Projects/manager"))
 WRANGLER_CONFIG = Path(os.environ.get("SPENDWATCH_WRANGLER_CONFIG",
                        HOME / ".local/state/spendwatch-completeness-repair-20261020/release/production-wrangler.private.json"))
+NODE_PATH = f"{HOME}/.local/share/node/current/bin:/opt/homebrew/bin:{os.environ['PATH']}"
 DOCKER = "/Applications/Docker.app/Contents/Resources"
 MANIFEST = ".spendwatch-source-manifest.json"
 MERGE_FILTER = "merge-capacity.jq"
 MERGE_FILTER_SOURCE = "scripts/spendwatch/merge-capacity.jq"
 OVERLAY = """ARG BASE
-FROM ${BASE}
+FROM ${BASE} AS overlay
 COPY --chmod=0644 overlay/ /app/
 COPY --chmod=0644 source-manifest.json /app/.spendwatch-source-manifest.json
 RUN cd /app && bun build src/cli.ts --compile --outfile /opt/spendwatch-bin/spendwatch && chmod -R go+rX /app /opt/spendwatch-bin
 """
+RUNTIME_APP = "spendwatch-eu-spendwatchruntime"
+# The runtime's Cloudflare disk is 8 GB, the most its memory allows, and must
+# hold the pulled and the unpacked layers. The files themselves need ~0.5 GB.
+MAX_UNPACKED_BYTES = 2_000_000_000
 
 
 def fail(message: str) -> None:
@@ -63,10 +71,28 @@ class Cloudflare:
         request = urllib.request.Request(
             f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}/{path}", method=method,
             data=None if body is None else json.dumps(body).encode(),
-            headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json",
+            headers={"Content-Type": "application/json",
                      "User-Agent": "spendwatch-release/1"})  # Cloudflare 403s Python's default agent.
-        with urllib.request.urlopen(request, timeout=60) as response:
-            return json.load(response)["result"]
+        for attempt in (1, 2):
+            request.add_header("Authorization", f"Bearer {self.token}")
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    return json.load(response)["result"]
+            except urllib.error.HTTPError as error:
+                # The wrangler login lasts about an hour and can run out during a release.
+                if attempt == 2 or error.code not in (401, 403) or not self.refresh():
+                    raise
+
+    def refresh(self) -> bool:
+        env = {key: value for key, value in os.environ.items() if key != "CLOUDFLARE_API_TOKEN"}
+        result = run(["./node_modules/.bin/wrangler", "auth", "token", "--json"],
+                     cwd=MANAGER / "configs/spendwatch-cloudflare",
+                     env=dict(env, CLOUDFLARE_ACCOUNT_ID=ACCOUNT, PATH=NODE_PATH))
+        try:
+            self.token = json.loads(result.stdout)["token"]
+        except (ValueError, KeyError):
+            return False
+        return True
 
     def application(self, name: str) -> dict:
         found = [a for a in self.api("containers/applications") if a["name"] == name]
@@ -76,6 +102,16 @@ class Cloudflare:
 
     def rollout(self, app: dict) -> dict:
         return self.api(f"containers/applications/{app['id']}/rollouts")[0]
+
+    def revert_rollout(self, app: dict, digest: str) -> str | None:
+        """Stop the newest rollout if it is still introducing this image."""
+        rollout = self.rollout(app)
+        target = str((rollout.get("target_configuration") or {}).get("image"))
+        if rollout["status"] != "progressing" or not target.endswith(digest):
+            return f"not needed, the newest rollout is {rollout['status']}"
+        self.api(f"containers/applications/{app['id']}/rollouts/{rollout['id']}", "POST", {"action": "revert"})
+        status = self.rollout(app)["status"]
+        return None if status == "reverted" else "rollout is " + status
 
 
 class Docker:
@@ -103,6 +139,19 @@ class Docker:
     def pull(self, image: str) -> None:
         if self.run("pull", "-q", "--platform", "linux/amd64", image).returncode:
             fail("could not pull " + image)
+
+    def image_config(self, image: str) -> dict:
+        inspected = self.run("image", "inspect", "--platform", "linux/amd64", "--format", "{{json .Config}}", image)
+        if inspected.returncode:
+            fail("could not read the configuration of " + image)
+        # Docker leaves unset fields out or empty, depending on how the image was made; ArgsEscaped is only for Windows.
+        return {key: value for key, value in json.loads(inspected.stdout).items() if value and key != "ArgsEscaped"}
+
+    def unpacked_bytes(self, image: str) -> int:
+        history = self.run("history", "--human=false", "--format", "{{.Size}}", image)
+        if history.returncode:
+            fail("could not read the layer sizes of " + image)
+        return sum(int(size) for size in history.stdout.split())
 
     def extract(self, image: str, destination: Path) -> None:
         created = self.run("create", "--platform", "linux/amd64", image, "/bin/true")
@@ -260,7 +309,7 @@ def main() -> None:
         status = control("status").get("runtime", {})
         verify = control("verify")
         pin = revision(manifest) if not has_changes else receipt["revision"]
-        app = cf.application("spendwatch-eu-spendwatchruntime")
+        app = cf.application(RUNTIME_APP)
         rollout = cf.rollout(app)
         ok = (status.get("ready") and status.get("revision") == pin and "error" not in verify
               and rollout["status"] == "completed")
@@ -271,6 +320,75 @@ def main() -> None:
     finally:
         docker.close()
         shutil.rmtree(work, ignore_errors=True)
+
+
+def single_layer(config: dict) -> str:
+    """Final build stage that copies the finished files into one layer.
+
+    Every release used to add its layers, with an 80 MB CLI, to the running
+    image. On 22 December 2026, at 199 layers, Cloudflare could no longer
+    unpack it. Copying the files alone would drop the image configuration.
+    """
+    def quote(value: str) -> str:  # Docker expands $NAME and does not know \\u escapes.
+        return json.dumps(value, ensure_ascii=False).replace("$", "\\$")
+
+    lines = ["FROM scratch", "COPY --from=overlay / /"]
+    for variable in config.get("Env") or []:
+        name, value = variable.split("=", 1)
+        lines.append(f"ENV {name}={quote(value)}")
+    lines += [f"LABEL {quote(name)}={quote(value)}" for name, value in sorted((config.get("Labels") or {}).items())]
+    lines += [f"EXPOSE {port}" for port in sorted(config.get("ExposedPorts") or {})]
+    if config.get("WorkingDir"):
+        lines.append("WORKDIR " + config["WorkingDir"])
+    if config.get("User"):
+        lines.append("USER " + config["User"])
+    for name in ("Entrypoint", "Cmd"):
+        if config.get(name):
+            lines.append(f"{name.upper()} {json.dumps(config[name], ensure_ascii=False)}")
+    return "\n".join(lines) + "\n"
+
+
+def image_never_starts(app: dict, digest: str) -> str | None:
+    """Cloudflare's message when this image can never fit the disk. Other pull errors may pass."""
+    for error in (app.get("health") or {}).get("errors") or []:
+        event = error.get("event") or {}
+        details = event.get("details") or {}
+        # Cloudflare really spells it "ToSmall".
+        if details.get("type") == "ImagePullRequestedDiskSizeToSmall" and digest in str(details.get("image")):
+            return str(event.get("message"))
+    return None
+
+
+def resume_until_ready(expected: str, broken=lambda: None) -> str | None:
+    """Resume the runtime and wait for this revision. Returns why it did not come up, if so."""
+    # The runtime answers 503 while its container is still starting, so a refused resume is retried. The revision check
+    # below is the real proof either way: twice on 8 December the resume failed and the runtime came up on its own.
+    for _ in range(12):
+        if control("resume").get("status") in (200, 204):
+            break
+        if reason := broken():
+            return reason
+        time.sleep(15)
+    for _ in range(40):  # A 204 from resume is not proof; wait for the expected revision to be reported.
+        status = control("status").get("runtime") or {}
+        if status.get("ready") and status.get("revision") == expected:
+            return None
+        if reason := broken():
+            return reason
+        time.sleep(20)
+    return "the runtime did not become ready on revision " + expected[:12]
+
+
+def attempt_all(steps: list[tuple[str, Callable[[], object]]]) -> dict[str, str]:
+    """Run every step, also after one fails: a half-done rollback keeps production down."""
+    results = {}
+    for name, step in steps:
+        try:
+            outcome = step()
+            results[name] = "ok" if outcome in (None, True) else str(outcome)
+        except (Exception, SystemExit) as error:  # noqa: BLE001
+            results[name] = f"{type(error).__name__}: {error}"
+    return results
 
 
 def deploy(cf: Cloudflare, docker: Docker, work: Path, base: str, manifest: dict[str, str],
@@ -285,13 +403,15 @@ def deploy(cf: Cloudflare, docker: Docker, work: Path, base: str, manifest: dict
         manifest["source/app/src/" + name] = hashlib.sha256(target.read_bytes()).hexdigest()
     # A runtime-filter-only release leaves the existing compiled CLI untouched.
     dockerfile = OVERLAY if changed else (
-        "ARG BASE\nFROM ${BASE}\n"
+        "ARG BASE\nFROM ${BASE} AS overlay\n"
         "COPY --chmod=0644 source-manifest.json /app/.spendwatch-source-manifest.json\n"
     )
     if merge_filter is not None:
         (work / "ctx" / MERGE_FILTER).write_bytes(merge_filter)
         manifest[MERGE_FILTER] = hashlib.sha256(merge_filter).hexdigest()
         dockerfile += "COPY --chmod=0644 merge-capacity.jq /opt/spendwatch/merge-capacity.jq\n"
+    image_config = docker.image_config(base)
+    dockerfile += single_layer(image_config)
     (work / "ctx/source-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     (work / "ctx/Dockerfile").write_text(dockerfile)
     new_revision = revision(manifest)
@@ -307,6 +427,14 @@ def deploy(cf: Cloudflare, docker: Docker, work: Path, base: str, manifest: dict
         built = run(step, env=docker.env)
         if built.returncode:
             fail("image build failed: " + (built.stderr.strip().splitlines() or [""])[-1][:200])
+    if docker.image_config(tag) != image_config:
+        fail("the single-layer image does not keep the runtime configuration of the running image")
+    if docker.run("run", "--rm", "--platform", "linux/amd64", "--network=none",
+                  "--entrypoint", "/opt/spendwatch-bin/spendwatch", tag, "--version").returncode:
+        fail("the CLI in the built image does not start")
+    unpacked = docker.unpacked_bytes(tag)  # Docker reports 0 until the image has run once, as it just did.
+    if not 0 < unpacked <= MAX_UNPACKED_BYTES:
+        fail(f"the built image unpacks to {unpacked} bytes (max {MAX_UNPACKED_BYTES})")
     if merge_filter is not None:
         observed = docker.run("run", "--rm", "--platform", "linux/amd64", "--network=none",
                               "--entrypoint", "/usr/bin/sha256sum", tag, "/opt/spendwatch/merge-capacity.jq")
@@ -324,26 +452,45 @@ def deploy(cf: Cloudflare, docker: Docker, work: Path, base: str, manifest: dict
     WRANGLER_CONFIG.write_text(json.dumps(config, indent=2))
     pin_file = MANAGER / "configs/spendwatch-cloudflare/release.ts"
     pin_file.write_text(pin_file.read_text().replace(release_pin(), new_revision))
-    env = dict(os.environ, CLOUDFLARE_ACCOUNT_ID=ACCOUNT, CLOUDFLARE_API_TOKEN=cf.token,
-               PATH=f"{os.path.expanduser('~/.local/share/node/current/bin')}:/opt/homebrew/bin:{os.environ['PATH']}")
-    deployed = run(["./node_modules/.bin/wrangler", "deploy", "--config", str(WRANGLER_CONFIG), "--keep-vars"],
-                   cwd=MANAGER / "configs/spendwatch-cloudflare", env=env)
-    if deployed.returncode:
-        fail("wrangler deploy failed; restore " + str(backup))
-    if control("suspend").get("status") not in (200, 204):
-        fail("protected suspend failed")
-    time.sleep(160)
-    # The runtime answers 503 while its container is still starting, so a refused resume is retried. The revision check
-    # below is the real proof either way: twice on 8 December the resume failed and the runtime came up on its own.
-    for _ in range(12):
-        if control("resume").get("status") in (200, 204):
-            break
-        time.sleep(15)
-    for _ in range(40):  # A 204 from resume is not proof; wait for the new revision to be reported.
-        status = control("status").get("runtime", {})
-        if status.get("ready") and status.get("revision") == new_revision:
-            break
+
+    def deploy_worker() -> str | None:
+        cf.application(RUNTIME_APP)  # Renews the token if it ran out.
+        env = dict(os.environ, CLOUDFLARE_ACCOUNT_ID=ACCOUNT, CLOUDFLARE_API_TOKEN=cf.token, PATH=NODE_PATH)
+        result = run(["./node_modules/.bin/wrangler", "deploy", "--config", str(WRANGLER_CONFIG), "--keep-vars"],
+                     cwd=MANAGER / "configs/spendwatch-cloudflare", env=env)
+        return "wrangler deploy failed" if result.returncode else None
+
+    def restore_files() -> None:
+        shutil.copy2(backup, WRANGLER_CONFIG)
+        pin_file.write_text(pin_file.read_text().replace(new_revision, revision_before_overlay))
+
+    def broken() -> str | None:
+        try:
+            return image_never_starts(cf.application(RUNTIME_APP), runtime_digest)
+        except (OSError, SystemExit):  # A failed read says nothing about the image; the wait below still ends.
+            return None
+
+    def roll_back(reason: str) -> None:
+        # The Worker deploy alone does not stop a rollout: Cloudflare keeps
+        # starting the broken image until the rollout itself is reverted.
+        results = attempt_all([
+            ("revert rollout", lambda: cf.revert_rollout(cf.application(RUNTIME_APP), runtime_digest)),
+            ("restore config and pin", restore_files),
+            ("deploy previous Worker", deploy_worker),
+            ("resume previous revision", lambda: resume_until_ready(revision_before_overlay)),
+        ])
+        fail(f"release failed: {reason}. Rollback to {revision_before_overlay[:12]}: {results}. Config backup: {backup}")
+
+    if (failure := deploy_worker()) is not None:
+        roll_back(failure)
+    control("suspend")  # Speeds up the switch; a refusal is fine, because the wait below decides.
+    failure = None
+    for _ in range(8):
         time.sleep(20)
+        if failure := broken():
+            break
+    if failure := failure or resume_until_ready(new_revision, broken):
+        roll_back(failure)
     return {"deployed_by_this_run": True, "revision": new_revision, "runtime_image": f"{REGISTRY}@{runtime_digest}",
             "validator_image": f"{REGISTRY}@{validator_digest}", "rollback_config": str(backup)}
 

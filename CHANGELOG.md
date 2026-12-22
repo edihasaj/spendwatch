@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Release production as a single-layer image. Every release added its layers to the last one, until Cloudflare could no
+  longer unpack the image and production went down for 27 minutes. An image that cannot start is now rolled back
+  automatically. See `docs/RELEASING.md`.
 - Refresh a Codex login before reading its quota instead of at the same time. Whenever the access token ran out, the
   quota read used the expired one, came back 401 and left the account's reading stale for up to 20 minutes.
 - Answer the upload watermark from its own index. A device with old or no session-log samples made PostgreSQL walk the
