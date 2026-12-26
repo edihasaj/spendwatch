@@ -245,8 +245,10 @@ columns on a wide screen, then three, two, or one as the viewport narrows. On a 
 left, a capacity bar, pace, and reset times. The label and the bar both show
 what is left: the bar is full at the start of a window and drains as the window
 is used, so a full bar means there is room to work. Below the bar, each window shows its pace and a
-run-out forecast: `Runs out in 2h 10m`, `Lasts until reset`, or `Ran out`. The
-forecast uses the recent burn rate when one is available and the average pace
+run-out forecast: `Runs out in 2h 10m`, `Lasts until reset`, or `Ran out`.
+Capacity shows `Forecast unavailable` if a displayed run-out timestamp is invalid.
+The terminal summary shows `forecast unavailable` if the run-out time is missing
+or invalid. The forecast uses the recent burn rate when one is available and the average pace
 of the current cycle otherwise; hovering it shows which. Unreported windows are omitted instead of shown as
 empty limits. Claude shows
 rolling 5-hour and weekly capacity; Codex shows whichever windows its live
@@ -409,7 +411,8 @@ history with repeatable
 
 Capacity refreshes visible values every 15 seconds without navigating or
 reloading the document. History does the same every 60 seconds while preserving
-the selected range or calendar month. Manual Refresh buttons also update only
+the selected range or calendar month. History shows `Update unavailable` when
+it cannot read the page's update time. Manual Refresh buttons also update only
 their current view's values and retain tabs, expanded rows, and scroll position.
 View refresh is not provider collection. The dashboard server re-evaluates
 stored quota freshness on every Capacity request, so a snapshot becomes
