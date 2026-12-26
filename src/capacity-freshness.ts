@@ -11,8 +11,11 @@ const STALE_FLOOR_MS = 5 * 60_000;
 const STALE_CEILING_MS = 7 * 60_000;
 const STALE_WINDOW_FRACTION = 0.05;
 
-/** A sample may lag by 5% of its window, bounded to 5–7 minutes. */
-export function staleAfterMs(windowMinutes: number): number {
+/** A sample may lag by 5% of its window, bounded to 5–7 minutes, or 5 minutes without a usable length. */
+export function staleAfterMs(windowMinutes: unknown): number {
+  if (typeof windowMinutes !== "number" || !Number.isFinite(windowMinutes) || windowMinutes <= 0) {
+    return STALE_FLOOR_MS;
+  }
   const budget = windowMinutes * 60_000 * STALE_WINDOW_FRACTION;
   return Math.min(STALE_CEILING_MS, Math.max(STALE_FLOOR_MS, budget));
 }
