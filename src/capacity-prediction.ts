@@ -1,6 +1,7 @@
 import type { CapacityPrediction, LimitWindow } from "./limits";
 
 export function predictWindow(window: LimitWindow, nowMs: number): CapacityPrediction | undefined {
+  if (!Number.isFinite(window.usedPercent)) return undefined;
   if (window.prediction) return window.prediction;
   if (!window.resetsAt) return undefined;
   const resetsAt = Date.parse(window.resetsAt);
