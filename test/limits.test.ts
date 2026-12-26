@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { runInNewContext } from "node:vm";
 import { normalizeCodexLimits, predictWindow, renderLimitsHtml, renderLimitsText } from "../src/limits";
 import { normalizeSourceHealth } from "../src/capacity-dashboard";
 import { buildUtilizationPlans, recommendAccount } from "../src/capacity-planner";
@@ -272,6 +273,63 @@ describe("Codex limits", () => {
     expect(html).not.toContain("Best now");
     expect(html).toContain("Run-out forecast loading");
     expect(html).not.toContain("session quota");
+  });
+
+  test("renders neutral labels for unavailable Capacity times", () => {
+    const now = Date.parse("2026-08-09T20:52:00Z");
+    const html = renderLimitsHtml([], { generatedAt: now });
+    const script = html.match(/<script>\n(const compactDuration=[\s\S]*?)<\/script>/)![1];
+    const reset = { dataset: { reset: "" }, textContent: "" };
+    const exhaust = { dataset: { exhaust: "invalid" }, textContent: "" };
+    const validReset = { dataset: { reset: "2026-08-09T22:02:00Z" }, textContent: "" };
+    const validExhaust = { dataset: { exhaust: "2026-08-09T21:19:00Z" }, textContent: "" };
+    const generated = { dataset: { generated: "invalid" }, textContent: "" };
+    const sourceCases = [
+      { raw: "live", last: "invalid", status: "offline", label: "offline" },
+      { raw: "stale", last: "2026-08-09T20:53:00Z", status: "offline", label: "offline" },
+      { raw: "snapshot", last: undefined, status: "snapshot", label: "snapshot · on demand" },
+      { raw: "live", last: "2026-08-09T20:48:00Z", status: "live", label: "live" },
+      { raw: "live", last: "2026-08-09T20:47:00Z", status: "stale", label: "stale 5m" },
+      { raw: "snapshot", last: "2026-08-09T20:48:00Z", status: "snapshot", label: "snapshot · on demand 4m" },
+    ].map(({ raw, last, status, label }) => {
+      const classes = new Set(["source", raw]);
+      const classList = {
+        remove: (...names: string[]) => names.forEach(name => classes.delete(name)),
+        add: (name: string) => classes.add(name),
+      };
+      const node = { dataset: { sourceStatus: raw, sourceLast: last }, textContent: "", closest: () => ({ classList }) };
+      return { node, classes, status, label };
+    });
+    const nodes = new Map<string, Array<{ textContent: string }>>([
+      ["[data-reset]", [reset, validReset]],
+      ["[data-exhaust]", [exhaust, validExhaust]],
+      ["[data-source-status]", sourceCases.map(({ node }) => node)],
+    ]);
+    const shellNode = { addEventListener() {}, querySelectorAll: () => [], children: [], options: [], value: "test" };
+
+    runInNewContext(script, {
+      Date: { now: () => now, parse: Date.parse },
+      navigator: {},
+      window: {},
+      location: { hash: "" },
+      addEventListener() {},
+      setInterval() {},
+      document: {
+        addEventListener() {},
+        querySelector: (selector: string) => selector === "#generated" ? generated : shellNode,
+        querySelectorAll: (selector: string) => nodes.get(selector) ?? [],
+      },
+    });
+
+    expect(reset.textContent).toBe("Reset unavailable");
+    expect(exhaust.textContent).toBe("Forecast unavailable");
+    expect(validReset.textContent).toBe("Resets in 1h 10m");
+    expect(validExhaust.textContent).toBe("Runs out in 27m");
+    expect(generated.textContent).toBe("Update unavailable · view sync 15s; collection is separate");
+    for (const { node, classes, status, label } of sourceCases) {
+      expect(node.textContent).toBe(label);
+      expect([...classes]).toEqual(["source", status]);
+    }
   });
 
   test("shows source freshness without a recommendation rail", () => {
@@ -551,6 +609,34 @@ describe("Codex limits", () => {
     const text = renderLimitsText(normalizeCodexLimits(sample), Date.parse("2026-08-09T20:55:00Z"));
     expect(text).toContain("Codex · work@example.com\t5h 77% left\tweekly 86% left");
     expect(text).toContain("Codex · personal@example.com\t5h not active\tweekly 40% left");
+  });
+
+  test("labels an invalid terminal run-out forecast as unavailable", () => {
+    const now = Date.parse("2026-08-18T12:00:00Z");
+    const summary = (runsOutAt?: string) => renderLimitsText([{
+      provider: "codex",
+      email: "secondary@example.com",
+      plan: "Pro",
+      devices: [],
+      updatedAt: "2026-08-18T11:59:00Z",
+      weekly: {
+        usedPercent: 65,
+        resetsAt: "2026-08-20T00:00:00Z",
+        windowMinutes: 10080,
+        burn: {
+          ratePerHour: 2.2,
+          sustainableRatePerHour: 0.5,
+          lookbackMinutes: 360,
+          sampleCount: 12,
+          lastsToReset: false,
+          runsOutAt,
+        },
+      },
+    }], now);
+
+    expect(summary()).toContain("weekly 35% left (2.2%/h vs safe 0.5%/h, forecast unavailable)");
+    expect(summary("invalid")).toContain("weekly 35% left (2.2%/h vs safe 0.5%/h, forecast unavailable)");
+    expect(summary("2026-08-18T14:10:00Z")).toContain("weekly 35% left (2.2%/h vs safe 0.5%/h, out in 2h 10m)");
   });
 
   test("renders purchased, promotional, and paid credit lines on capacity cards", () => {
