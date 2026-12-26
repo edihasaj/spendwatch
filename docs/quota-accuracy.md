@@ -3,6 +3,7 @@ summary: "Quota readings preserve one provider pool, real timestamps, and coordi
 read_when:
   - Changing Codex or Claude capacity collection.
   - Changing Gemini capacity collection or the Gemini quota card.
+  - Changing quota freshness for Capacity views or decisions.
   - Changing the Antigravity sign-in, the T3 profile account pins, or `spendwatch antigravity-login`.
   - Changing how a swapped or signed-out Antigravity profile reaches the hosted Capacity page (the poll coordinator's sign-in route).
   - Investigating a mismatch between Spendwatch and a provider quota page.
@@ -88,11 +89,12 @@ Snapshots more than five minutes ahead of local time are rejected. Smaller
 clock skew can be stored so a source is not needlessly discarded, but it stays
 stale until local time reaches its sample timestamp.
 
-A provider percentage is live for at most seven minutes. The five-minute floor
-still applies to short quota windows; the seven-minute cap covers the healthy
+A provider percentage stays live through 5% of its quota window, with a minimum
+of five minutes and a maximum of seven. A reading with no positive finite
+numeric window length gets five minutes. The seven-minute cap covers the healthy
 one-minute collector cadence, two-minute Claude polling and bounded import delivery, and
-matches the recommendation freshness budget. A passed reset remains expired
-regardless of sample age.
+matches the recommendation freshness budget. A reset at or before the current
+time marks the reading expired regardless of sample age.
 
 The capacity page may immediately render a newer authenticated coordinator
 snapshot already stored in `capacity_poll`, before its imported limits file
