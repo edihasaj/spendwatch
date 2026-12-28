@@ -262,6 +262,7 @@ includes a reported pace forecast, Spendwatch shows its learned deficit/reserve
 and run-out ETA. Other reset windows get a transparent live linear forecast.
 That fallback starts as soon as a new window begins, so newly reset Claude
 windows immediately show whether their capacity lasts until reset.
+Reported and linear pace predictions both require a finite usage percentage.
 Local Qwen is a separate self-hosted card: it is explicitly **Unlimited** only
 when the collector declares it so, followed by a compact farm line —
 `Farm: 3/8 busy · 1 waiting · 33 tok/s · up to 6` — from the shared farm
