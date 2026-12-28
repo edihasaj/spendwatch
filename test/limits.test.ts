@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { normalizeCodexLimits, predictWindow, renderLimitsHtml, renderLimitsText } from "../src/limits";
+import { normalizeCodexLimits, predictWindow, renderLimitsHtml, renderLimitsText, type CodexLimitAccount } from "../src/limits";
 import { normalizeSourceHealth } from "../src/capacity-dashboard";
 import { buildUtilizationPlans, recommendAccount } from "../src/capacity-planner";
+import type { GeminiQuotaRow } from "../src/gemini-quota";
 
 const sample = [
   {
@@ -544,6 +545,54 @@ describe("Codex limits", () => {
     expect(html).not.toContain("under pace");
     expect(renderLimitsText(accounts, nowMs)).toContain(
       "Claude · claude@example.com\t5h cycle ended (last 86% left)\tweekly not current (last 59% left)",
+    );
+  });
+
+  test("old quota readings with unusable lengths are shown as last read", () => {
+    const nowMs = Date.parse("2026-10-20T12:00:00Z");
+    const updatedAt = "2026-10-20T11:54:00Z";
+    const resetsAt = "2026-10-20T16:00:00Z";
+    const codex: CodexLimitAccount = {
+      provider: "codex",
+      email: "codex@example.com",
+      plan: "pro",
+      devices: [],
+      updatedAt,
+      session: { usedPercent: 23, windowMinutes: 300, resetsAt },
+      weekly: { usedPercent: 14, windowMinutes: NaN, resetsAt },
+    };
+    const pro: GeminiQuotaRow = {
+      label: "Gemini Pro", family: "pro", models: ["gemini-3-pro"],
+      usedPercent: 41, windowMinutes: Infinity, resetsAt,
+    };
+    const flash: GeminiQuotaRow = {
+      label: "Gemini Flash", family: "flash", models: ["gemini-3-flash"],
+      usedPercent: 10, windowMinutes: 300, resetsAt,
+    };
+    const gemini: CodexLimitAccount = {
+      provider: "gemini", email: "gemini@example.com", plan: "Google AI Ultra", devices: [], updatedAt,
+      gemini: { rows: [pro, flash], headline: pro, primary: null, secondary: null, tertiary: null },
+    };
+
+    const html = renderLimitsHtml([codex, gemini], { generatedAt: nowMs, nowMs });
+    const sections = html.match(/<section class="limit [\s\S]*?<\/section>/g) ?? [];
+    const session = sections.find((section) => section.includes("<span>5-hour window</span>"));
+    expect(session).toContain("<strong>77% left</strong>");
+    expect(session).toContain('class="pace-marker ');
+    expect(session).toContain('class="pace"');
+    for (const [label, left] of [["Weekly window", 86], ["Gemini Pro", 59]]) {
+      const section = sections.find((item) => item.includes(`<span>${label}</span>`));
+      expect(section).toContain("<strong>Not current</strong>");
+      expect(section).toContain(`Last read ${left}% left`);
+      expect(section).not.toContain(`<strong>${left}% left</strong>`);
+      expect(section).not.toContain('role="progressbar"');
+      expect(section).not.toContain('class="pace-marker ');
+      expect(section).not.toContain('class="pace"');
+    }
+    expect(html).toContain('data-freshness="stale" title="gemini-3-pro"><span>Gemini Pro</span><strong>59% left · last read</strong>');
+    expect(html).toContain('data-freshness="live" title="gemini-3-flash"><span>Gemini Flash</span><strong>90% left</strong>');
+    expect(renderLimitsText([codex], nowMs)).toBe(
+      "Codex · codex@example.com\t5h 77% left\tweekly not current (last 86% left)\n",
     );
   });
 
