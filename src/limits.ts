@@ -1050,7 +1050,9 @@ export function renderLimitsText(accounts: CodexLimitAccount[], nowMs = Date.now
       if (burn.ratePerHour <= 0) return `${left}% left (idle, safe ${formatBurnRate(burn.sustainableRatePerHour)})`;
       const pace = `${formatBurnRate(burn.ratePerHour)} vs safe ${formatBurnRate(burn.sustainableRatePerHour)}`;
       if (burn.lastsToReset) return `${left}% left (${pace})`;
-      return `${left}% left (${pace}, out in ${compactDuration(Date.parse(burn.runsOutAt!) - nowMs)})`;
+      const remaining = Date.parse(burn.runsOutAt ?? "") - nowMs;
+      const forecast = Number.isFinite(remaining) ? `out in ${compactDuration(remaining)}` : "forecast unavailable";
+      return `${left}% left (${pace}, ${forecast})`;
     };
     return `${providerLabel(account.provider)} · ${account.email}\t5h ${describe(account.session, "not active")}\tweekly ${describe(account.weekly, "unavailable")}${credit}`;
   }).join("\n") + "\n";
@@ -1145,7 +1147,23 @@ addEventListener('beforeinstallprompt',event=>{event.preventDefault();installPro
 addEventListener('appinstalled',hideInstall);
 installButton.addEventListener('click',async()=>{if(!installPrompt)return;await installPrompt.prompt();await installPrompt.userChoice;hideInstall()});
 const relative=(iso,mode)=>{if(!iso)return mode==='reset'?'Reset unavailable':mode==='exhaust'?'Forecast unavailable':'Update unavailable';const t=Date.parse(iso);if(!Number.isFinite(t))return mode==='reset'?'Reset unavailable':mode==='exhaust'?'Forecast unavailable':'Update unavailable';const delta=t-Date.now(),abs=Math.abs(delta);if(mode==='reset'||mode==='exhaust'){if(delta<=0)return mode==='reset'?'Refreshing limit':'Ran out';const duration=compactDuration(abs);if(duration==='now')return mode==='reset'?'Resets now':'Runs out now';return(mode==='reset'?'Resets in ':'Runs out in ')+duration}if(abs<90000)return'Updated just now';return'Updated '+compactDuration(abs)+' ago'};
-const hydrateRelative=(root=document)=>{root.querySelectorAll('[data-reset]').forEach(el=>el.textContent=relative(el.dataset.reset,'reset'));root.querySelectorAll('[data-exhaust]').forEach(el=>el.textContent=relative(el.dataset.exhaust,'exhaust'));root.querySelectorAll('[data-captured]').forEach(el=>el.textContent=relative(el.dataset.captured,'updated').replace(/^Updated/,'Captured'));root.querySelectorAll('[data-source-status]').forEach(el=>{const raw=el.dataset.sourceStatus,timestamp=Date.parse(el.dataset.sourceLast),elapsed=Number.isFinite(timestamp)&&timestamp<=Date.now()?Date.now()-timestamp:Infinity,age=compactDuration(elapsed),status=raw==='snapshot'?'snapshot':raw==='live'&&elapsed<=240000?'live':(raw==='live'||raw==='stale')&&elapsed<=300000?'stale':(raw==='live'||raw==='stale')?'offline':raw,source=el.closest('.source');source?.classList.remove('live','snapshot','stale','offline','error');source?.classList.add(status);el.textContent=status==='live'?'live':status==='snapshot'?'snapshot · on demand '+age:status+' '+age});const generated=root.querySelector('#generated');if(generated)generated.textContent=relative(generated.dataset.generated,'updated')+' · view sync 15s; collection is separate'};
+const hydrateRelative=(root=document)=>{
+  root.querySelectorAll('[data-reset]').forEach(el=>el.textContent=relative(el.dataset.reset,'reset'));
+  root.querySelectorAll('[data-exhaust]').forEach(el=>el.textContent=relative(el.dataset.exhaust,'exhaust'));
+  root.querySelectorAll('[data-captured]').forEach(el=>el.textContent=relative(el.dataset.captured,'updated').replace(/^Updated/,'Captured'));
+  root.querySelectorAll('[data-source-status]').forEach(el=>{
+    const raw=el.dataset.sourceStatus,timestamp=Date.parse(el.dataset.sourceLast);
+    const elapsed=Number.isFinite(timestamp)&&timestamp<=Date.now()?Date.now()-timestamp:Infinity;
+    const status=raw==='snapshot'?'snapshot':raw==='live'&&elapsed<=240000?'live':(raw==='live'||raw==='stale')&&elapsed<=300000?'stale':(raw==='live'||raw==='stale')?'offline':raw;
+    const source=el.closest('.source');
+    source?.classList.remove('live','snapshot','stale','offline','error');
+    source?.classList.add(status);
+    const label=status==='snapshot'?'snapshot · on demand':status;
+    el.textContent=status!=='live'&&Number.isFinite(elapsed)?label+' '+compactDuration(elapsed):label;
+  });
+  const generated=root.querySelector('#generated');
+  if(generated)generated.textContent=relative(generated.dataset.generated,'updated')+' · view sync 15s; collection is separate';
+};
 const syncAttrs=(current,next)=>{for(const attr of [...current.attributes])if(!next.hasAttribute(attr.name))current.removeAttribute(attr.name);for(const attr of [...next.attributes])if(current.getAttribute(attr.name)!==attr.value)current.setAttribute(attr.name,attr.value)};
 const patchNode=(current,next)=>{if(current.nodeType!==next.nodeType||current.nodeName!==next.nodeName){current.replaceWith(next.cloneNode(true));return}if(current.nodeType===Node.TEXT_NODE){if(current.nodeValue!==next.nodeValue)current.nodeValue=next.nodeValue;return}syncAttrs(current,next);const before=[...current.childNodes],after=[...next.childNodes],shared=Math.min(before.length,after.length);for(let i=0;i<shared;i++)patchNode(before[i],after[i]);for(let i=before.length-1;i>=after.length;i--)before[i].remove();for(let i=shared;i<after.length;i++)current.append(after[i].cloneNode(true))};
 const accountJump=document.querySelector('.account-jump');

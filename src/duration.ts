@@ -1,6 +1,7 @@
 // Round up to the next minute, switch to days at 24 hours, and keep at most
 // two useful units.
 export function compactDuration(milliseconds: number): string {
+  if (!Number.isFinite(milliseconds)) return "—";
   const seconds = Math.max(0, milliseconds) / 1000;
   if (seconds < 1) return "now";
 
