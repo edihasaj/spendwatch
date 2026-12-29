@@ -67,7 +67,8 @@ export function archiveTokenDays(db: Database, report: Report, source: string, m
       measured_at=CASE WHEN excluded.tokens>=spend_token_day.tokens THEN excluded.measured_at ELSE spend_token_day.measured_at END,
       tokens=MAX(spend_token_day.tokens,excluded.tokens)
   `);
-  for (const row of daily.rows) upsert.run(row.day, source, daily.timeZone, row.model, row.tokens, daily.measuredAt);
+  // Named as SQLite on macOS stores it: the SQLite inside Bun on Linux writes three replacement characters for a lone surrogate.
+  for (const row of daily.rows) upsert.run(row.day, source, daily.timeZone, row.model.toWellFormed(), row.tokens, daily.measuredAt);
 }
 
 export function referenceWriteMonthlySpend(
@@ -154,7 +155,7 @@ export function referenceWriteMonthlySpend(
           insertProject.run(
             report.period.key,
             source,
-            project.project,
+            project.project.toWellFormed(),
             Math.round(project.tokens),
             project.cost,
             opts.generatedAt,

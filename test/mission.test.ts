@@ -141,8 +141,8 @@ describe('Mission Runtime usage rows', () => {
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     db.close();
     rmSync(`${path}-wal`, { force: true }); rmSync(`${path}-shm`, { force: true });
-    // The plain read-only open fails on such a store; the immutable one reads it.
-    expect(() => new Database(path, { readonly: true, create: false }).query('SELECT 1 FROM mission_run_outputs').get()).toThrow();
+    // Apple's SQLite refuses a plain read-only open of such a store; the immutable one reads it everywhere.
+    if (process.platform === 'darwin') expect(() => new Database(path, { readonly: true, create: false }).query('SELECT 1 FROM mission_run_outputs').get()).toThrow();
     const before = readdirSync(join(path, '..')).sort();
     const read = readMission(path, 0);
     expect([read.files.length, read.unreadable]).toEqual([2, false]);

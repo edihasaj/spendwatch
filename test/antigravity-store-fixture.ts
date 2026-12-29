@@ -1,7 +1,7 @@
 // The `agy` store encoder shared by the Antigravity collector tests. The encoder is the test's half of the format
 // (docs/gemini.md); every store built here is made from it, so a fixture and the reader cannot drift apart silently.
 import { Database } from "bun:sqlite";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
 // ---- protobuf encoder (the test's half of the format) ------------------------------
 
@@ -78,7 +78,7 @@ export interface StoreOptions {
   gens: Array<{ idx: number; blob: Uint8Array }>;
   steps?: Array<{ gen: string; sec: number; nanos?: number }>;
   traj?: Uint8Array;
-  /** Keep the write-ahead log the WAL close leaves behind, so the reader must copy the store. */
+  /** Leave the rows in the write-ahead log, without its shared-memory file, so the reader must copy the store. */
   keepWal?: boolean;
 }
 
@@ -93,8 +93,9 @@ export function makeStore(path: string, options: StoreOptions): void {
   const step = db.query("INSERT INTO steps (idx, metadata) VALUES (?, ?)");
   (options.steps ?? []).forEach((entry, index) => step.run(index, stepBlob(entry.gen, entry.sec, entry.nanos)));
   if (options.traj) db.query("INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?)").run(options.traj);
+  // Taken while the store is open: only Apple's SQLite leaves the log behind on close, the others fold it in and delete it.
+  const logged = options.keepWal ? ["", "-wal"].map((suffix) => [`${path}${suffix}`, readFileSync(`${path}${suffix}`)] as const) : [];
   db.close();
-  if (!options.keepWal) {
-    for (const suffix of ["-wal", "-shm"]) if (existsSync(`${path}${suffix}`)) rmSync(`${path}${suffix}`);
-  }
+  for (const suffix of ["-wal", "-shm"]) if (existsSync(`${path}${suffix}`)) rmSync(`${path}${suffix}`);
+  for (const [file, bytes] of logged) writeFileSync(file, bytes);
 }

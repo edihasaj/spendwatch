@@ -26,6 +26,8 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.2 # the version in the Dockerfile
+      # The tests run zsh and ripgrep, and the compressed session logs need zstd.
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ripgrep zsh zstd
       - run: bun install --frozen-lockfile
       - run: bun run build
       - run: bun test
