@@ -13,7 +13,7 @@ function browser(saved: string | null = null, dark = false, blocked = false) {
   const meta = { content: "" };
   const media = { matches: dark, addEventListener: (_: string, fn: () => void) => events.set("media", fn) };
   const storage = new Map(saved === null ? [] : [["spendwatch.theme", saved]]);
-  runInNewContext(THEME_HEAD_HTML.match(/<script>([\s\S]*)<\/script>/)![1], {
+  runInNewContext(THEME_HEAD_HTML.match(/<script>([\s\S]*)<\/script>/i)![1], {
     window: { matchMedia: () => media },
     localStorage: {
       getItem: (key: string) => { if (blocked) throw Error("blocked"); return storage.get(key) ?? null; },
