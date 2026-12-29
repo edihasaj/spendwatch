@@ -50,6 +50,9 @@ async function withZstdOverride<T>(value: string | undefined, run: () => Promise
   }
 }
 
+/** Found before a test empties PATH; a Mac also finds it in Homebrew's own directory. */
+const RG = Bun.which("rg") ?? undefined;
+
 async function withNoUsableZstd<T>(run: () => Promise<T>): Promise<T> {
   const savedZstd = process.env.SPENDWATCH_ZSTD_BIN;
   const savedPath = process.env.PATH;
@@ -196,7 +199,7 @@ describe("Codex quota history export", () => {
     compressed(join(sessions, "compressed.jsonl.zst"), quotaLine());
 
     await expect(
-      withNoUsableZstd(() => exported([{ path: sessions }])),
+      withNoUsableZstd(() => exported([{ path: sessions }], { rgBin: RG })),
     ).rejects.toThrow(/zstd/i);
   });
 
@@ -206,7 +209,7 @@ describe("Codex quota history export", () => {
     mkdirSync(sessions, { recursive: true });
     writeFileSync(join(sessions, "rollout.jsonl"), quotaLine());
 
-    const result = await withNoUsableZstd(() => exported([{ path: sessions }]));
+    const result = await withNoUsableZstd(() => exported([{ path: sessions }], { rgBin: RG }));
     expect(result.stats.records).toBe(1);
     expect(result.records).toMatchObject([{ sampledAt: at }]);
   });
@@ -251,7 +254,7 @@ describe("Codex quota history export", () => {
     symlinkSync(real, join(sessions, "linked-archives"));
 
     await expect(
-      withNoUsableZstd(() => exported([{ path: sessions }])),
+      withNoUsableZstd(() => exported([{ path: sessions }], { rgBin: RG })),
     ).rejects.toThrow(/zstd/i);
   });
 

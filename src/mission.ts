@@ -2,7 +2,7 @@
 // `mission_run_outputs` keeps under `usage:*` are read, plus each run's repository key and start time: no prompt,
 // transcript or spec text enters this process.
 import { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -27,18 +27,30 @@ function timeOf(raw: unknown): number {
   return Date.parse(raw.includes("T") ? raw : raw.replace(" ", "T") + "Z");
 }
 
+/** Whether the store is in WAL mode (its header says so in bytes 18 and 19) and nobody has it open. */
+function isClosedWalStore(path: string): boolean {
+  if (existsSync(`${path}-wal`)) return false;
+  const header = Buffer.alloc(20);
+  let file: number | undefined;
+  try { file = openSync(path, "r"); return readSync(file, header, 0, 20, 0) === 20 && header[18] === 2 && header[19] === 2; }
+  catch { return false; }
+  finally { if (file !== undefined) closeSync(file); }
+}
+
 /**
  * Opens the store read-only. Mission Runtime runs SQLite in WAL mode and removes the `-wal` and `-shm` files when it
- * closes cleanly; a read-only connection cannot create them, so on a store with no `-wal` the open is retried as
- * immutable, which needs neither and writes nothing. A store whose `-wal` exists but cannot be opened is in use or
+ * closes cleanly. Apple's SQLite cannot open such a store read-only, and other builds create the files again and leave
+ * them behind, so a store with no `-wal` is opened as immutable, which needs neither and writes nothing. A store whose `-wal` exists but cannot be opened is in use or
  * damaged, and throws.
  */
 export function openStore(path: string): Database {
   let db: Database | undefined;
   try {
-    db = new Database(path, { readonly: true, create: false });
-    db.query("SELECT 1 FROM sqlite_master LIMIT 1").get();
-    return db;
+    if (!isClosedWalStore(path)) {
+      db = new Database(path, { readonly: true, create: false });
+      db.query("SELECT 1 FROM sqlite_master LIMIT 1").get();
+      return db;
+    }
   } catch (error) {
     db?.close();
     if (existsSync(`${path}-wal`)) throw error;
