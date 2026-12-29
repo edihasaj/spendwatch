@@ -65,7 +65,8 @@ function harness(mode: "refuse" | "silent") {
   return { file, pinsPath, spawn, ready: join(agyDir, "ready") };
 }
 
-describe("antigravity-login as a process", () => {
+// The command itself refuses to run anywhere but on macOS.
+describe.skipIf(process.platform !== "darwin")("antigravity-login as a process", () => {
   test("an early refusal from agy ends the command at once, not at the timeout", async () => {
     const { file, pinsPath, spawn } = harness("refuse");
     const child = spawn();
