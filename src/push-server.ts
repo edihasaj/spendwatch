@@ -1,6 +1,6 @@
 import { CAPACITY_WATERMARK_QUERY } from "./capacity-db";
 import { resolve, sep } from "node:path";
-import webpush from "web-push";
+import * as webpush from "web-push";
 import { NOTIFICATION_BADGE, NOTIFICATION_ICON } from "./branding";
 import { loadCapacityDashboard } from "./capacity-dashboard";
 import { createCapacityPageRenderer } from "./capacity-page";
