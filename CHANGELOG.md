@@ -1,8 +1,8 @@
 # Changelog
 
 ## Unreleased
-- Leave nothing behind when reading Mission Runtime's closed database on Linux. SQLite created a `-wal` file next to it
-  and did not remove it. macOS was not affected.
+- Read a closed Mission Runtime or OpenCode database on Linux without touching it. SQLite there created a `-wal` file
+  next to it and did not remove it, and the read-only fallback never opened the file. macOS was not affected.
 - Release production as a single-layer image. Every release added its layers to the last one, until Cloudflare could no
   longer unpack the image and production went down for 27 minutes. An image that cannot start is now rolled back
   automatically. See `docs/RELEASING.md`.

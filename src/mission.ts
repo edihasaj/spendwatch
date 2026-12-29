@@ -1,7 +1,7 @@
 // Reads Mission Runtime's own usage records, in its authority SQLite store and in read-only mode. Only the rows
 // `mission_run_outputs` keeps under `usage:*` are read, plus each run's repository key and start time: no prompt,
 // transcript or spec text enters this process.
-import { Database } from "bun:sqlite";
+import { constants, Database } from "bun:sqlite";
 import { closeSync, existsSync, openSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -40,8 +40,8 @@ function isClosedWalStore(path: string): boolean {
 /**
  * Opens the store read-only. Mission Runtime runs SQLite in WAL mode and removes the `-wal` and `-shm` files when it
  * closes cleanly. Apple's SQLite cannot open such a store read-only, and other builds create the files again and leave
- * them behind, so a store with no `-wal` is opened as immutable, which needs neither and writes nothing. A store whose `-wal` exists but cannot be opened is in use or
- * damaged, and throws.
+ * them behind, so a store with no `-wal` is opened as immutable, which needs neither and writes nothing. A store whose
+ * `-wal` exists but cannot be opened is in use or damaged, and throws.
  */
 export function openStore(path: string): Database {
   let db: Database | undefined;
@@ -55,7 +55,8 @@ export function openStore(path: string): Database {
     db?.close();
     if (existsSync(`${path}-wal`)) throw error;
   }
-  db = new Database(`${pathToFileURL(path).href}?immutable=1`, { readonly: true, create: false });
+  // The flag makes SQLite read the name as a URI. Apple's build always does; the one inside Bun on Linux only when asked.
+  db = new Database(`${pathToFileURL(path).href}?immutable=1`, constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI);
   try { db.query("SELECT 1 FROM sqlite_master LIMIT 1").get(); return db; } catch (error) { db.close(); throw error; }
 }
 
