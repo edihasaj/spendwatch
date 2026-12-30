@@ -15,6 +15,16 @@ Parses each agent's local transcripts. Zero runtime deps, Bun. Agents are split 
 > never writes it back. Optional background alerts send only the displayed account
 > label and crossed percentage through the browser's encrypted Web Push service.
 
+## Set up with your AI agent
+
+Prefer an AI agent to do the install? Paste this into your AI agent:
+
+```text
+Set me up on spendwatch: https://raw.githubusercontent.com/edihasaj/spendwatch/master/agent-ready.md
+```
+
+Full agent instructions: [agent-ready.md](https://raw.githubusercontent.com/edihasaj/spendwatch/master/agent-ready.md)
+
 ## Install
 
 Requires [Bun](https://bun.sh). Run from source, or compile a standalone binary:
