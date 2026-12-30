@@ -32,6 +32,7 @@ from typing import Callable
 # The release tests load this file by path, outside of the scripts directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from release_image import DEPENDENCIES, OVERLAY, dependency_files, overlay_recipe, single_layer, verify_dependencies
+from release_image import active_rollout, live_database_tunnel, require_database_entrypoint, validate_runtime_base, verify_release
 
 ACCOUNT = "ef557fd30cdf86dfadc7331fa29cf064"
 REGISTRY = f"registry.cloudflare.com/{ACCOUNT}/spendwatch-cloudflare"
@@ -99,7 +100,7 @@ class Cloudflare:
         return found[0]
 
     def rollout(self, app: dict) -> dict:
-        return self.api(f"containers/applications/{app['id']}/rollouts")[0]
+        return active_rollout(self.api(f"containers/applications/{app['id']}/rollouts"))
 
     def revert_rollout(self, app: dict, digest: str) -> str | None:
         """Stop the newest rollout if it is still introducing this image."""
@@ -108,7 +109,7 @@ class Cloudflare:
         if rollout["status"] != "progressing" or not target.endswith(digest):
             return f"not needed, the newest rollout is {rollout['status']}"
         self.api(f"containers/applications/{app['id']}/rollouts/{rollout['id']}", "POST", {"action": "revert"})
-        status = self.rollout(app)["status"]
+        status = self.api(f"containers/applications/{app['id']}/rollouts")[0]["status"]
         return None if status == "reverted" else "rollout is " + status
 
 
@@ -224,13 +225,14 @@ def control(operation: str) -> dict:
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
-def configured_runtime_image() -> str:
-    config = json.loads(WRANGLER_CONFIG.read_text())
-    images = [container["image"] for container in config["containers"]
-              if container["class_name"] == "SpendwatchRuntime"]
-    if len(images) != 1 or not images[0].startswith(f"{REGISTRY}@sha256:"):
-        fail("production Worker config has no pinned Spendwatch runtime image")
-    return images[0]
+def configured_runtime_image(cf: Cloudflare, config: dict) -> str:
+    if config.get("name") != "spendwatch-eu" or not live_database_tunnel(cf.api("workers/scripts/spendwatch-eu/settings")):
+        fail("production Worker database bindings do not match the private tunnel")
+    rollout = cf.rollout(cf.application(RUNTIME_APP))
+    try:
+        return validate_runtime_base(config, rollout, REGISTRY)
+    except ValueError as error:
+        fail(str(error))
 
 
 def serving_revision() -> str:
@@ -258,14 +260,17 @@ def main() -> None:
     expected_revision = release_pin()
     if serving_revision() != expected_revision:
         fail("the serving runtime does not match the release.ts pin")
-    # Cloudflare's applications API can report the original image even when
-    # the Worker is serving a later digest. Use the Worker's pinned image and
-    # independently match its manifest to the currently serving revision.
-    base = configured_runtime_image()
+    # The application record may retain its original image. The active rollout
+    # also covers changes that do not affect the source manifest.
+    base = configured_runtime_image(cf, json.loads(WRANGLER_CONFIG.read_text()))
     work = Path(tempfile.mkdtemp(prefix="spendwatch-release-", dir="/tmp"))
     docker = Docker(cf, push=not options.dry_run)
     try:
         docker.pull(base)
+        try:
+            require_database_entrypoint(docker.image_config(base))
+        except ValueError as error:
+            fail(str(error))
         live = work / "live"
         live.mkdir()
         docker.extract(base, live)
@@ -318,20 +323,18 @@ def main() -> None:
         elif has_changes:
             print(json.dumps({"ok": True, "dry_run": True, **receipt}))
             return
-        status = control("status").get("runtime", {})
-        verify = control("verify")
-        pin = revision(manifest) if not has_changes else receipt["revision"]
-        app = cf.application(RUNTIME_APP)
-        rollout = cf.rollout(app)
-        ok = (status.get("ready") and status.get("revision") == pin and "error" not in verify
-              and rollout["status"] == "completed")
-        receipt.update(ok=bool(ok), live_revision=status.get("revision"), pin=pin, image=receipt.get("runtime_image", base),
-                       rollout=rollout["id"], rollout_status=rollout["status"], routes=verify.get("routes"))
+        else:
+            receipt.update(admission(cf, base, revision(manifest)))
         print(json.dumps(receipt))
-        sys.exit(0 if ok else 1)
     finally:
         docker.close()
         shutil.rmtree(work, ignore_errors=True)
+
+
+def admission(cf: Cloudflare, image: str, pin: str) -> dict:
+    return verify_release(lambda: cf.rollout(cf.application(RUNTIME_APP)),
+                          lambda: cf.api("workers/scripts/spendwatch-eu/settings"),
+                          lambda: control("verify"), image, pin)
 
 
 def image_never_starts(app: dict, digest: str) -> str | None:
@@ -431,10 +434,10 @@ def deploy(cf: Cloudflare, docker: Docker, work: Path, base: str, manifest: dict
         if observed.returncode or observed.stdout.split()[0:1] != [manifest[MERGE_FILTER]]:
             fail("built image capacity merge filter does not match the release manifest")
     runtime_digest, validator_digest = docker.push(tag), docker.push(validator_tag)
-    if configured_runtime_image() != base or serving_revision() != revision_before_overlay or release_pin() != revision_before_overlay:
-        fail("production changed while images were building; rerun the release from the new live revision")
     config = json.loads(WRANGLER_CONFIG.read_text())
-    backup = WRANGLER_CONFIG.with_name(WRANGLER_CONFIG.name.replace(".private.json", f".before-{new_revision[:8]}.private.json"))
+    if configured_runtime_image(cf, config) != base or serving_revision() != revision_before_overlay or release_pin() != revision_before_overlay:
+        fail("production changed while images were building; rerun the release from the new live revision")
+    backup = WRANGLER_CONFIG.with_name(WRANGLER_CONFIG.name.replace(".private.json", f".before-{new_revision[:8]}-{time.time_ns()}.private.json"))
     shutil.copy2(WRANGLER_CONFIG, backup)
     for container in config["containers"]:
         digest = runtime_digest if container["class_name"] == "SpendwatchRuntime" else validator_digest
@@ -467,7 +470,9 @@ def deploy(cf: Cloudflare, docker: Docker, work: Path, base: str, manifest: dict
             ("revert rollout", lambda: cf.revert_rollout(cf.application(RUNTIME_APP), runtime_digest)),
             ("restore config and pin", restore_files),
             ("deploy previous Worker", deploy_worker),
+            ("stop failed instance", lambda: control("suspend").get("error")),
             ("resume previous revision", lambda: resume_until_ready(revision_before_overlay)),
+            ("verify previous revision", lambda: admission(cf, base, revision_before_overlay)["ok"]),
         ])
         fail(f"release failed: {reason}. Rollback to {revision_before_overlay[:12]}: {results}. Config backup: {backup}")
 
@@ -481,7 +486,11 @@ def deploy(cf: Cloudflare, docker: Docker, work: Path, base: str, manifest: dict
             break
     if failure := failure or resume_until_ready(new_revision, broken):
         roll_back(failure)
-    return {"deployed_by_this_run": True, "revision": new_revision, "runtime_image": f"{REGISTRY}@{runtime_digest}",
+    try:
+        proof = admission(cf, f"{REGISTRY}@{runtime_digest}", new_revision)
+    except RuntimeError as error:
+        roll_back(str(error))
+    return {**proof, "deployed_by_this_run": True, "revision": new_revision, "runtime_image": f"{REGISTRY}@{runtime_digest}",
             "validator_image": f"{REGISTRY}@{validator_digest}", "rollback_config": str(backup)}
 
 

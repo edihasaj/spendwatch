@@ -3,11 +3,74 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from pathlib import Path
 from subprocess import CompletedProcess
 from typing import Callable
 
 DEPENDENCIES = ("package.json", "bun.lock")
+
+
+def active_rollout(history: list[dict]) -> dict:
+    """Never skip an in-progress deployment to match a previous image."""
+    return next((r for r in history if r.get("status") != "reverted"), {})
+
+
+def verify_release(rollout: Callable[[], dict], settings: Callable[[], dict], verify: Callable[[], dict],
+                   image: str, pin: str, wait: Callable[[int], None] = time.sleep) -> dict:
+    """Allow time for rollout finalization. Only admit the requested image and revision."""
+    for attempt in range(13):
+        current = rollout()
+        target = (current.get("target_configuration") or {}).get("image")
+        if target != image:
+            raise ValueError("unexpected rollout target, check for a concurrent deployment")
+        if current.get("status") != "progressing" or attempt == 12:
+            break
+        wait(10)
+    if current.get("status") != "completed":
+        raise RuntimeError("the rollout did not complete")
+    if not live_database_tunnel(settings()):
+        raise RuntimeError("deployed database bindings do not match the tunnel")
+    for attempt in range(3):
+        result = verify()
+        runtime = result.get("runtime") or {}
+        if ("error" not in result and runtime.get("ready") and runtime.get("revision") == pin
+                and result.get("anonymous_worker_has_no_application_access")
+                and result.get("original_browser_notification_identity_preserved")
+                and len(result.get("routes", {})) == 7 and all(code == 200 for code in result["routes"].values())):
+            return dict(ok=True, live_revision=pin, pin=pin, image=image, rollout=current["id"],
+                        rollout_status=current["status"], routes=result["routes"])
+        if attempt < 2:
+            wait(10)
+    raise RuntimeError("production admission failed for the requested revision")
+
+
+def validate_runtime_base(config: dict, rollout: dict, registry: str) -> str:
+    """A source pin alone cannot distinguish images with different networking."""
+    images = [c.get("image", "") for c in config["containers"] if c["class_name"] == "SpendwatchRuntime"]
+    if len(images) != 1 or not images[0].startswith(f"{registry}@sha256:"):
+        raise ValueError("production Worker config has no pinned Spendwatch runtime image")
+    target = (rollout.get("target_configuration") or {}).get("image")
+    if rollout.get("status") != "completed" or target != images[0]:
+        raise ValueError("private runtime image differs from the latest completed rollout or a rollout is active")
+    services = [s.get("service") for s in config.get("services", []) if s.get("binding") == "DATABASE_DOOR"]
+    if config.get("vars", {}).get("DB_DOOR") != "5432" or services != ["db-door"]:
+        raise ValueError("private Worker config is missing the production database tunnel")
+    return images[0]
+
+
+def require_database_entrypoint(image_config: dict) -> None:
+    if (image_config.get("Entrypoint") or [])[:2] != ["db-door", "root"]:
+        raise ValueError("runtime image does not start through the production database tunnel")
+
+
+def live_database_tunnel(settings: dict) -> bool:
+    """Restrict the readback to the two public routing settings."""
+    bindings = {item["name"]: item for item in settings.get("bindings", [])}
+    port = bindings.get("DB_DOOR", {})
+    service = bindings.get("DATABASE_DOOR", {})
+    return (port.get("type") == "plain_text" and port.get("text") == "5432"
+            and service.get("type") == "service" and service.get("service") == "db-door")
 
 
 def dependency_files(live: Path, head: Path, manifest: dict[str, str]) -> list[str]:

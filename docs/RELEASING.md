@@ -77,6 +77,20 @@ broken image until its rollout is reverted with
 On 22 December 2026 the 199th layer made the image too large to unpack, and
 production was down for 27 minutes.
 
+The runtime image in the private Worker configuration must match the latest
+completed Cloudflare rollout, including its digest. Check the production
+database tunnel in the Worker settings and the image entrypoint. The publisher
+reads back the live service binding and database port before and after deployment. A matching
+source revision can still refer to an older image without the tunnel. If these
+checks fail, reconcile the private deployment inputs with the working deployment
+before running the dry run again. A reverted attempt cannot hide a newer
+in-progress rollout. Each attempt saves its own rollback copy.
+
+The publisher allows two minutes for rollout finalization. It retries application
+verification twice, then rolls back on a persistent failure. A different target
+digest stops the publisher for investigation to avoid undoing a concurrent release.
+Rollback stops the failed instance, resumes the previous revision and checks it again.
+
 The receipt is one JSON object. Exit status is non-zero unless the runtime is
 ready on the expected revision, `verify` passed and the rollout is `completed`.
 An HTTP 204 from resume alone is not release proof.

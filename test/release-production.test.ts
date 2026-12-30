@@ -183,3 +183,92 @@ test("a release deploys the image it built, not the one a tag names", () => {
   expect(digest([`${registry}@sha256:old`, `${registry}@sha256:new`])).toBeNull();
   expect(digest([])).toBeNull();
 });
+
+test("live database bindings must include the target service and port", () => {
+  const service = { name: "DATABASE_DOOR", type: "service", service: "db-door" };
+  const port = { name: "DB_DOOR", type: "plain_text", text: "5432" };
+  expect(release("[release.live_database_tunnel(dict(bindings=b)) for b in data]", [
+    [service, port], [service], [port], [{ ...service, service: "other" }, port], [service, { ...port, text: "0" }],
+  ])).toEqual([true, false, false, false, false]);
+});
+
+test("release admission waits for the image and refuses partial route verification", () => {
+  const rollout = { id: "r", status: "completed", target_configuration: { image: "current" } };
+  const bindings = [
+    { name: "DATABASE_DOOR", type: "service", service: "db-door" },
+    { name: "DB_DOOR", type: "plain_text", text: "5432" },
+  ];
+  const good = {
+    runtime: { ready: true, revision: "new" }, anonymous_worker_has_no_application_access: true,
+    original_browser_notification_identity_preserved: true,
+    routes: Object.fromEntries(Array.from({ length: 7 }, (_, i) => [String(i), 200])),
+  };
+  const waiting = { ...rollout, status: "progressing" };
+  expect(release("release.active_rollout(data)", [{ status: "reverted" }, rollout])).toEqual(rollout);
+  expect(release("release.active_rollout(data)", [waiting, rollout])).toEqual(waiting);
+  const program = `
+import json, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+from release_image import verify_release
+for history, settings, proofs in json.load(sys.stdin):
+    waits = []
+    try:
+        result = verify_release(lambda: history.pop(0), lambda: settings, lambda: proofs.pop(0),
+                                "current", "new", waits.append)
+        print(result["ok"], waits)
+    except (RuntimeError, ValueError) as e:
+        print(str(e))
+`;
+  const run = Bun.spawnSync(["python3", "-c", program, join(import.meta.dir, "../scripts")], {
+    stdin: Buffer.from(JSON.stringify([
+      [[waiting, rollout], { bindings }, [{ error: "not yet" }, good]],
+      [[rollout], { bindings }, [good, good, good].map(item => ({ ...item, routes: { "/": 200 } }))],
+      [[{ ...rollout, target_configuration: { image: "other" } }], { bindings }, []],
+      [[rollout], { bindings: [] }, []],
+    ])),
+  });
+  expect(run.exitCode).toBe(0);
+  expect(run.stdout.toString().trim().split("\n")).toEqual([
+    "True [10, 10]", expect.stringContaining("admission failed"), expect.stringContaining("unexpected rollout"),
+    expect.stringContaining("tunnel"),
+  ]);
+});
+
+test("a stale image or missing tunnel stops a release even if the source pin matches", () => {
+  const image = "registry/demo@sha256:" + "1".repeat(64);
+  const config = {
+    containers: [{ class_name: "SpendwatchRuntime", image }],
+    vars: { DB_DOOR: "5432" },
+    services: [{ binding: "DATABASE_DOOR", service: "db-door" }],
+  };
+  const rollout = { status: "completed", target_configuration: { image } };
+  const program = `
+import importlib.util, json, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("release", sys.argv[1])
+release = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release)
+for config, rollout, entry in json.load(sys.stdin):
+    try:
+        release.validate_runtime_base(config, rollout, "registry/demo")
+        release.require_database_entrypoint({"Entrypoint": entry})
+        print("accepted")
+    except ValueError as e:
+        print(str(e))
+`;
+  const entry = ["db-door", "root", "/opt/runtime"];
+  const run = Bun.spawnSync(["python3", "-c", program, SCRIPT], { stdin: Buffer.from(JSON.stringify([
+    [config, rollout, entry],
+    [config, { ...rollout, target_configuration: { image: image + "-older" } }, entry],
+    [config, { ...rollout, status: "progressing" }, entry],
+    [{ ...config, vars: {} }, rollout, entry],
+    [{ ...config, services: [] }, rollout, entry],
+    [config, rollout, ["/opt/runtime"]],
+  ])) });
+  expect(run.exitCode).toBe(0);
+  expect(run.stdout.toString().trim().split("\n")).toEqual([
+    "accepted", expect.stringContaining("rollout"), expect.stringContaining("rollout"),
+    expect.stringContaining("tunnel"), expect.stringContaining("tunnel"), expect.stringContaining("tunnel"),
+  ]);
+});
