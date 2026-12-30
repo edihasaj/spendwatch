@@ -33,16 +33,26 @@ What it does:
 
 1. Reads the running revision from the protected health endpoint, pulls the
    runtime digest pinned in the Worker's production config, and compares its
-   `/app/src` with `src/` at the checked-out commit. The container applications
+   `/app/src` with `src/` at the checked-out commit, plus `/app/package.json`
+   and `/app/bun.lock` with the same pair at `git HEAD`. The container applications
    API can retain the original image name after a Worker release. Nothing
    differs means the release is already live and only the proof runs.
 2. Refuses unless the image's source manifest reproduces the `release.ts` pin in
    the manager repo, and refuses to overlay more than `--max-files` (default 5)
    differing files or any deletion. This stops unreleased `master` changes from
-   shipping by accident.
+   shipping by accident. A dependency file that disagrees with the running
+   manifest (`source/app/package.json` or `source/app/bun.lock`) also stops the
+   release. When either differs from `HEAD`, both are included under
+   `dependency_files` in the dry-run and real receipts. Both count toward
+   `--max-files` and the build records both hashes in the new image manifest.
 3. Overlays the differing files (mode 0644), updates their manifest hashes,
    rebuilds the compiled CLI, repackages the validator with the manager's
    `validator.Dockerfile`, and pushes both with a 15-minute registry credential.
+   When dependencies change, the build starts with a clean `/app/node_modules`,
+   runs `bun install --frozen-lockfile --production --ignore-scripts` and
+   recompiles the CLI even if the source is unchanged. Before pushing, the
+   script verifies both file hashes and tests the installed web-push version
+   and exports offline as the runtime user.
    The last build stage copies all files into one layer and restores the running
    image's configuration. The script stops before the push if the configuration
    differs, the CLI does not start or the image unpacks to more than 2 GB. It

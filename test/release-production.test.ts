@@ -85,6 +85,96 @@ test("an expired Cloudflare login is renewed once and the call repeated", () => 
   expect(release(program, {})).toEqual(["fine", ["Bearer stale", "Bearer fresh"]]);
 });
 
+function dependencyFiles(
+  live: Record<string, string>,
+  head: Record<string, string>,
+  manifest?: Record<string, string>,
+): unknown {
+  const program = `
+import importlib.util, json, sys, hashlib, tempfile
+from pathlib import Path
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("release", sys.argv[1])
+release = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release)
+data = json.load(sys.stdin)
+def write(root, files):
+    for name, content in files.items():
+        (root / name).write_text(content)
+with tempfile.TemporaryDirectory() as td:
+    live_dir, head_dir = Path(td) / "live", Path(td) / "head"
+    live_dir.mkdir(); head_dir.mkdir()
+    write(live_dir, data["live"]); write(head_dir, data["head"])
+    manifest = data["manifest"] if data["manifest"] is not None else {
+        "source/app/" + name: hashlib.sha256(content.encode()).hexdigest()
+        for name, content in data["live"].items()}
+    try:
+        print(json.dumps(release.dependency_files(live_dir, head_dir, manifest)))
+    except ValueError as error:
+        print(json.dumps({"error": str(error)}))
+`;
+  const run = Bun.spawnSync(["python3", "-c", program, SCRIPT], {
+    stdin: Buffer.from(JSON.stringify({ live, head, manifest: manifest ?? null })),
+  });
+  expect(run.stderr.toString()).toBe("");
+  return JSON.parse(run.stdout.toString());
+}
+
+const LIVE_DEPS = { "package.json": '{"name": "spendwatch"}\n', "bun.lock": '{"lock": "old"}\n' };
+
+test("dependency files are unchanged when both match the running manifest and HEAD", () => {
+  expect(dependencyFiles(LIVE_DEPS, { ...LIVE_DEPS })).toEqual([]);
+});
+
+test("a change to either dependency file includes both, together", () => {
+  expect(dependencyFiles(LIVE_DEPS, { ...LIVE_DEPS, "package.json": '{"name": "spendwatch", "version": "2"}\n' }))
+    .toEqual(["package.json", "bun.lock"]);
+  expect(dependencyFiles(LIVE_DEPS, { ...LIVE_DEPS, "bun.lock": '{"lock": "new"}\n' }))
+    .toEqual(["package.json", "bun.lock"]);
+  expect(dependencyFiles(LIVE_DEPS, { "package.json": "changed\n", "bun.lock": "changed too\n" }))
+    .toEqual(["package.json", "bun.lock"]);
+});
+
+test("a dependency file that disagrees with the running manifest stops the release", () => {
+  expect(dependencyFiles(LIVE_DEPS, { ...LIVE_DEPS }, { "source/app/package.json": "0".repeat(64), "source/app/bun.lock": "0".repeat(64) }))
+    .toEqual({ error: "running image package.json does not match its manifest" });
+  const packageHash = new Bun.CryptoHasher("sha256").update(LIVE_DEPS["package.json"]).digest("hex");
+  expect(dependencyFiles(LIVE_DEPS, { ...LIVE_DEPS }, { "source/app/package.json": packageHash }))
+    .toEqual({ error: "running image bun.lock does not match its manifest" });
+});
+
+test("the overlay recipe reinstalls and rebuilds the CLI only for changed dependencies", () => {
+  const recipe = (hasSource: boolean, dependencies: boolean) =>
+    release(`release.overlay_recipe(${hasSource ? "True" : "False"}, ${dependencies ? "True" : "False"})`, {}) as string;
+  const lines = (value: string) => value.split("\n").filter(Boolean);
+  const install = "RUN cd /app && rm -rf /app/node_modules && bun install --frozen-lockfile --production --ignore-scripts";
+  const build = "RUN cd /app && bun build src/cli.ts --compile --outfile /opt/spendwatch-bin/spendwatch && chmod -R go+rX /app /opt/spendwatch-bin";
+
+  const neither = lines(recipe(false, false));
+  expect(neither).toEqual([
+    "ARG BASE",
+    "FROM ${BASE} AS overlay",
+    "COPY --chmod=0644 source-manifest.json /app/.spendwatch-source-manifest.json",
+  ]);
+
+  const sourceOnly = lines(recipe(true, false));
+  expect(sourceOnly).toContain("COPY --chmod=0644 overlay/ /app/");
+  expect(sourceOnly).not.toContain(install);
+  expect(sourceOnly).toContain(build);
+
+  const dependenciesOnly = lines(recipe(false, true));
+  expect(dependenciesOnly).toContain("COPY --chmod=0644 overlay/ /app/");
+  expect(dependenciesOnly).toContain(install);
+  expect(dependenciesOnly).toContain(build);
+  expect(dependenciesOnly.indexOf(install)).toBeLessThan(dependenciesOnly.indexOf(build));
+
+  const both = lines(recipe(true, true));
+  expect(both.filter((line) => line === install)).toHaveLength(1);
+  expect(both.filter((line) => line === build)).toHaveLength(1);
+  expect(both.indexOf(install)).toBeLessThan(both.indexOf(build));
+  expect(release("release.OVERLAY", {})).toBe(recipe(true, false));
+});
+
 test("a release deploys the image it built, not the one a tag names", () => {
   const registry = release("release.REGISTRY", {}) as string;
   const digest = (names: string[]) => release("release.built_digest(json.dumps(data))", names);

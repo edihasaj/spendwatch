@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Release Spendwatch production as an overlay on the running image, or prove it is live.
 
-The running image is the authority: its `/app/src` is compared with this commit.
+The running image is the authority. Compare its source, package.json and bun.lock with this commit.
 An explicitly opted-in Manager capacity merge filter is compared as well.
 No difference means the release is already live and only the proof runs.
 Otherwise the differing files (at most --max-files) are overlaid on the
@@ -29,6 +29,10 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
+# The release tests load this file by path, outside of the scripts directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_image import DEPENDENCIES, OVERLAY, dependency_files, overlay_recipe, single_layer, verify_dependencies
+
 ACCOUNT = "ef557fd30cdf86dfadc7331fa29cf064"
 REGISTRY = f"registry.cloudflare.com/{ACCOUNT}/spendwatch-cloudflare"
 REPO = Path(__file__).resolve().parent.parent
@@ -41,12 +45,6 @@ DOCKER = "/Applications/Docker.app/Contents/Resources"
 MANIFEST = ".spendwatch-source-manifest.json"
 MERGE_FILTER = "merge-capacity.jq"
 MERGE_FILTER_SOURCE = "scripts/spendwatch/merge-capacity.jq"
-OVERLAY = """ARG BASE
-FROM ${BASE} AS overlay
-COPY --chmod=0644 overlay/ /app/
-COPY --chmod=0644 source-manifest.json /app/.spendwatch-source-manifest.json
-RUN cd /app && bun build src/cli.ts --compile --outfile /opt/spendwatch-bin/spendwatch && chmod -R go+rX /app /opt/spendwatch-bin
-"""
 RUNTIME_APP = "spendwatch-eu-spendwatchruntime"
 # The runtime's Cloudflare disk is 8 GB, the most its memory allows, and must
 # hold the pulled and the unpacked layers. The files themselves need ~0.5 GB.
@@ -159,7 +157,7 @@ class Docker:
             fail("could not create a temporary container from the running image")
         container = created.stdout.strip()
         try:
-            for source in ("src", MANIFEST):
+            for source in ("src", MANIFEST, *DEPENDENCIES):
                 copied = subprocess.run(
                     ["docker", "cp", f"{container}:/app/{source}", "-"], env=self.env, capture_output=True,
                 )
@@ -182,7 +180,7 @@ class Docker:
                         with handle, target.open("wb") as output:
                             shutil.copyfileobj(handle, output)
         finally:
-            self.run("rm", container)
+            self.run("rm", "-fv", container)
 
     def push(self, tag: str) -> str:
         for _ in range(8):  # The registry sometimes answers "blob unknown"; a retry succeeds.
@@ -273,10 +271,15 @@ def main() -> None:
         docker.extract(base, live)
         head = work / "head"
         head.mkdir()
-        subprocess.run(f"git archive {sha} src | tar -x -C {head}", shell=True, cwd=REPO, check=True)
+        archive = subprocess.run(["git", "archive", sha, "src", *DEPENDENCIES], cwd=REPO, stdout=subprocess.PIPE, check=True)
+        subprocess.run(["tar", "-x", "-C", str(head)], input=archive.stdout, check=True)
         manifest = json.loads((live / MANIFEST).read_text())
         if revision(manifest) != expected_revision:
             fail("running image manifest does not match the release.ts pin")
+        try:
+            dependencies = dependency_files(live, head, manifest)
+        except ValueError as error:
+            fail(str(error))
         live_src, head_src = tree(live / "src"), tree(head / "src")
         changed = sorted(k for k in live_src.keys() | head_src.keys() if live_src.get(k) != head_src.get(k))
         merge_filter = None
@@ -302,15 +305,16 @@ def main() -> None:
             if hashlib.sha256(candidate).hexdigest() != manifest[MERGE_FILTER]:
                 merge_filter = candidate
         runtime_files = [MERGE_FILTER] if merge_filter is not None else []
-        has_changes = bool(changed or runtime_files)
+        files = changed + dependencies + runtime_files
+        has_changes = bool(files)
         receipt = {"source": sha, "base_image": base, "changed_files": changed,
-                   "runtime_files": runtime_files, "deployed_by_this_run": False}
+                   "dependency_files": dependencies, "runtime_files": runtime_files, "deployed_by_this_run": False}
         if manager_revision is not None:
             receipt["manager_source"] = manager_revision
-        if len(changed) + len(runtime_files) > options.max_files or any(k not in head_src for k in changed):
-            fail(f"refusing to overlay {len(changed) + len(runtime_files)} files (max {options.max_files}) or a deletion: {(changed + runtime_files)[:10]}")
+        if len(files) > options.max_files or any(k not in head_src for k in changed):
+            fail(f"refusing to overlay {len(files)} files (max {options.max_files}) or a deletion: {files[:10]}")
         if has_changes and not options.dry_run:
-            receipt.update(deploy(cf, docker, work, base, manifest, changed, head, merge_filter))
+            receipt.update(deploy(cf, docker, work, base, manifest, changed, head, dependencies, merge_filter))
         elif has_changes:
             print(json.dumps({"ok": True, "dry_run": True, **receipt}))
             return
@@ -328,32 +332,6 @@ def main() -> None:
     finally:
         docker.close()
         shutil.rmtree(work, ignore_errors=True)
-
-
-def single_layer(config: dict) -> str:
-    """Final build stage that copies the finished files into one layer.
-
-    Every release used to add its layers, with an 80 MB CLI, to the running
-    image. On 22 December 2026, at 199 layers, Cloudflare could no longer
-    unpack it. Copying the files alone would drop the image configuration.
-    """
-    def quote(value: str) -> str:  # Docker expands $NAME and does not know \\u escapes.
-        return json.dumps(value, ensure_ascii=False).replace("$", "\\$")
-
-    lines = ["FROM scratch", "COPY --from=overlay / /"]
-    for variable in config.get("Env") or []:
-        name, value = variable.split("=", 1)
-        lines.append(f"ENV {name}={quote(value)}")
-    lines += [f"LABEL {quote(name)}={quote(value)}" for name, value in sorted((config.get("Labels") or {}).items())]
-    lines += [f"EXPOSE {port}" for port in sorted(config.get("ExposedPorts") or {})]
-    if config.get("WorkingDir"):
-        lines.append("WORKDIR " + config["WorkingDir"])
-    if config.get("User"):
-        lines.append("USER " + config["User"])
-    for name in ("Entrypoint", "Cmd"):
-        if config.get(name):
-            lines.append(f"{name.upper()} {json.dumps(config[name], ensure_ascii=False)}")
-    return "\n".join(lines) + "\n"
 
 
 def image_never_starts(app: dict, digest: str) -> str | None:
@@ -400,7 +378,7 @@ def attempt_all(steps: list[tuple[str, Callable[[], object]]]) -> dict[str, str]
 
 
 def deploy(cf: Cloudflare, docker: Docker, work: Path, base: str, manifest: dict[str, str],
-           changed: list[str], head: Path, merge_filter: bytes | None = None) -> dict:
+           changed: list[str], head: Path, dependencies: list[str], merge_filter: bytes | None = None) -> dict:
     revision_before_overlay = revision(manifest)
     overlay = work / "ctx/overlay"
     overlay.mkdir(parents=True)
@@ -409,11 +387,10 @@ def deploy(cf: Cloudflare, docker: Docker, work: Path, base: str, manifest: dict
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(head / "src" / name, target)
         manifest["source/app/src/" + name] = hashlib.sha256(target.read_bytes()).hexdigest()
-    # A runtime-filter-only release leaves the existing compiled CLI untouched.
-    dockerfile = OVERLAY if changed else (
-        "ARG BASE\nFROM ${BASE} AS overlay\n"
-        "COPY --chmod=0644 source-manifest.json /app/.spendwatch-source-manifest.json\n"
-    )
+    for name in dependencies:
+        shutil.copyfile(head / name, overlay / name)
+        manifest["source/app/" + name] = hashlib.sha256((head / name).read_bytes()).hexdigest()
+    dockerfile = overlay_recipe(bool(changed), bool(dependencies))
     if merge_filter is not None:
         (work / "ctx" / MERGE_FILTER).write_bytes(merge_filter)
         manifest[MERGE_FILTER] = hashlib.sha256(merge_filter).hexdigest()
@@ -440,6 +417,11 @@ def deploy(cf: Cloudflare, docker: Docker, work: Path, base: str, manifest: dict
     if docker.run("run", "--rm", "--platform", "linux/amd64", "--network=none",
                   "--entrypoint", "/opt/spendwatch-bin/spendwatch", tag, "--version").returncode:
         fail("the CLI in the built image does not start")
+    if dependencies:
+        try:
+            verify_dependencies(tag, manifest, docker.run)
+        except ValueError as error:
+            fail(str(error))
     unpacked = docker.unpacked_bytes(tag)  # Docker reports 0 until the image has run once, as it just did.
     if not 0 < unpacked <= MAX_UNPACKED_BYTES:
         fail(f"the built image unpacks to {unpacked} bytes (max {MAX_UNPACKED_BYTES})")
