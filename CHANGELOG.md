@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Refuse an imported report that has text where a figure belongs, and escape every figure on the spend pages.
+- Accept push subscriptions only for the browsers' own push services (Google, Mozilla, Apple, Microsoft), and stop
+  retrying a notification after 60 failed attempts.
 - Read a closed Mission Runtime or OpenCode database on Linux without touching it. SQLite there created a `-wal` file
   next to it and did not remove it, and the read-only fallback never opened the file. macOS was not affected.
 - Release production as a single-layer image. Every release added its layers to the last one, until Cloudflare could no

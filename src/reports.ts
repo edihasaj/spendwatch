@@ -6,6 +6,22 @@ import type { TokenDays } from "./token-days";
 import { mergeSubagentUsage, validateSubagentUsage } from "./subagents";
 import { mergeProviderUsage, validateProviderUsage } from "./provider-usage-report";
 
+/** Row fields that hold a figure. The pages print them, so text in one of them is not a report. */
+const FIGURES = new Set([
+  "calls", "argTok", "resultTok", "ctxCost", "resultCalls", "errCalls", "exit127", "count", "errPct", "score", "tokens",
+  "cost", "sessions", "toolCalls", "outTok", "inTok", "cacheReadTok", "cacheWriteTok", "unpricedCalls", "ts",
+]);
+
+function figuresAreNumbers(rows: unknown[]): boolean {
+  return rows.every((row) => {
+    if (!row || typeof row !== "object") return false;
+    return Object.entries(row).every(([key, value]) => {
+      if (key === "samples") return value == null || (Array.isArray(value) && figuresAreNumbers(value));
+      return !FIGURES.has(key) || value == null || typeof value === "number";
+    });
+  });
+}
+
 function isReport(value: unknown): value is Report {
   if (!value || typeof value !== "object") return false;
   const report = value as Partial<Report>;
@@ -21,7 +37,9 @@ function isReport(value: unknown): value is Report {
     Array.isArray(report.prompts) &&
     Array.isArray(report.models) &&
     Array.isArray(report.projects) &&
-    Array.isArray(report.accounts)
+    Array.isArray(report.accounts) &&
+    [report.tools, report.bash, report.deep, report.targets, report.prompts, report.models, report.projects, report.accounts]
+      .every(figuresAreNumbers)
   );
 }
 

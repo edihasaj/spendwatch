@@ -33,11 +33,21 @@ export interface DashboardServerOptions {
   pollMs?: number;
 }
 
+/** The browsers' own push services. Anything else would make this server call a host of the caller's choice. */
+const PUSH_SERVICES = ["fcm.googleapis.com", "push.services.mozilla.com", "push.apple.com", "notify.windows.com"];
+
+export function isPushService(endpoint: string): boolean {
+  let url: URL;
+  try { url = new URL(endpoint); } catch { return false; }
+  return url.protocol === "https:" && !url.port && !url.username && !url.password &&
+    PUSH_SERVICES.some((host) => url.hostname === host || url.hostname.endsWith(`.${host}`));
+}
+
 function validSubscription(value: unknown): value is StoredPushSubscription {
   if (!value || typeof value !== "object") return false;
   const subscription = value as Record<string, unknown>;
   const keys = subscription.keys as Record<string, unknown> | undefined;
-  return typeof subscription.endpoint === "string" && subscription.endpoint.startsWith("https://") && subscription.endpoint.length < 4096 &&
+  return typeof subscription.endpoint === "string" && subscription.endpoint.length < 4096 && subscription.endpoint.startsWith("https://") &&
     Boolean(keys) && typeof keys!.p256dh === "string" && keys!.p256dh.length < 1024 &&
     typeof keys!.auth === "string" && keys!.auth.length < 1024;
 }
@@ -277,6 +287,7 @@ export async function serveDashboard(options: DashboardServerOptions): Promise<n
           pushes.use((store) => store.disableSubscription(subscription.endpoint, Date.now()));
           return json({ ok: true });
         }
+        if (!isPushService(subscription.endpoint)) return json({ error: "unknown push service" }, 400);
         if (managedDeploymentMode() === "staging") return json({ error: "Notifications are disabled in staging" }, 503);
         pushes.use((store) => store.upsertSubscription(
           subscription, request.headers.get("user-agent") ?? undefined, Date.now(),
@@ -296,7 +307,7 @@ export async function serveDashboard(options: DashboardServerOptions): Promise<n
           void reportOperationalError("spendwatch.push.test-failure", error, {
             component: "push",
           });
-          return json({ error: `subscription saved, test failed: ${String(error)}` }, 502);
+          return json({ error: `subscription saved, but the test notification could not be delivered` }, 502);
         }
       }
       if (url.pathname === "/sw.js") {

@@ -2,7 +2,7 @@
 import type { Report, ReportPeriod, ToolRow, PromptRow } from "./aggregate";
 import { BRAND_HEAD_HTML } from "./branding";
 import { THEME_HEAD_HTML, THEME_CSS, THEME_CONTROL_HTML } from "./theme";
-import { fmtTok, fmtUsd } from "./render";
+import { fmtTok as plainTok, fmtUsd as plainUsd } from "./render";
 import {
   mergeReports,
   reportBreakdowns,
@@ -59,14 +59,19 @@ function collectionCoverage(reports: Report[], captureRefs: Record<string, { jso
 }
 
 const esc = (s: string) =>
-  s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
+  String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
+
+// Archived reports are old JSON: a figure is only a number by convention, so it is escaped like any text.
+const fmtTok = (n: number) => esc(plainTok(n));
+const fmtUsd = (n: number) => esc(plainUsd(n));
+const fmtCount = (n: number) => esc(n.toLocaleString("en-US"));
 
 /**
  * Hrefs arrive from data (guard files, published artifact names), so only conservative relative paths pass as
  * URLs; anything else renders as escaped text instead of a link.
  */
 const safeHref = (href: string): string | undefined =>
-  /^[A-Za-z0-9._~!$&'()*+,;=:@/-]+$/.test(href) && !href.includes("//") && !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(href)
+  /^[A-Za-z0-9._~!$()*+,=:@/-]+$/.test(href) && !href.includes("//") && !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(href)
     ? href
     : undefined;
 
@@ -82,7 +87,7 @@ function coverageReference(name: string, reference: CaptureReference): string {
       `${jsonHref ? `<a class="button" href="${jsonHref}">Download latest recorded data</a>` : ""}`
     : `${reference.htmlHref ? ` <code>${esc(reference.htmlHref)}</code>` : ""}` +
       `${reference.jsonHref ? ` <code>${esc(reference.jsonHref)}</code>` : ""}`;
-  return `<div class="capture-ref"><b>${esc(name)}</b><span>${esc(fmtTok(reference.tokens))} tokens · ${reference.observedCalls.toLocaleString("en-US")} observed calls · captured ${esc(isoInstant(reference.capturedAt))}</span><code>${esc(reference.reportSha256)}</code>${links}</div>`;
+  return `<div class="capture-ref"><b>${esc(name)}</b><span>${esc(fmtTok(reference.tokens))} tokens · ${fmtCount(reference.observedCalls)} observed calls · captured ${esc(isoInstant(reference.capturedAt))}</span><code>${esc(reference.reportSha256)}</code>${links}</div>`;
 }
 
 /**
@@ -144,7 +149,7 @@ function toolTable(rows: ToolRow[], firstHead: string, limit: number): string {
       const has = samples.length > 0;
       const cells =
         `<td class="barcell ${has ? "expand" : ""}"><span class="bar" style="width:${pct}%"></span><span class="v">${has ? '<span class="caret">▸</span>' : ""}${esc(t.name)}</span></td>` +
-        `<td class="num"><span class="v">${t.calls}</span></td>` +
+        `<td class="num"><span class="v">${esc(String(t.calls))}</span></td>` +
         `<td class="num"><span class="v">${fmtTok(t.argTok)}</span></td>` +
         `<td class="num"><span class="v">${fmtTok(t.resultTok)}</span></td>` +
         `<td class="num"><span class="v">${fmtUsd(t.ctxCost)}</span></td>`;
@@ -153,7 +158,7 @@ function toolTable(rows: ToolRow[], firstHead: string, limit: number): string {
       const drillRows = samples
         .map(
           (s) =>
-            `<div class="drow"><span class="dcmd">${esc(s.detail.length > 160 ? s.detail.slice(0, 159) + "…" : s.detail)}</span><span class="dn">×${s.count}</span><span class="dt">${fmtTok(s.resultTok)} tok</span></div>`,
+            `<div class="drow"><span class="dcmd">${esc(s.detail.length > 160 ? s.detail.slice(0, 159) + "…" : s.detail)}</span><span class="dn">×${esc(String(s.count))}</span><span class="dt">${fmtTok(s.resultTok)} tok</span></div>`,
         )
         .join("");
       const drill = `<tr class="drill"><td colspan="5"><div class="drillbox"><div class="dhead">top invocations by result tokens — what to automate</div>${drillRows}</div></td></tr>`;
@@ -274,7 +279,7 @@ function breakdownTable(
     return `<div class="break-row" style="--i:${index}">
       <div class="break-main"><span class="break-name">${accountNumbers ? accountIdentity(row.label, accountNumbers.get(row.label)) : esc(row.label)}</span><span class="break-value">${fmtTok(row.tokens)} tok <em>${share.toFixed(0)}%</em></span></div>
       <div class="break-track"><span style="width:${width.toFixed(1)}%"></span></div>
-      <div class="break-meta">${fmtUsd(row.cost)} estimated · ${row.calls.toLocaleString()} calls · ${row.sessions.toLocaleString()} sessions</div>
+      <div class="break-meta">${fmtUsd(row.cost)} estimated · ${fmtCount(row.calls)} calls · ${fmtCount(row.sessions)} sessions</div>
     </div>`;
   }).join("")}</div>`;
 }
