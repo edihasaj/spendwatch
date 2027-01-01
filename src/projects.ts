@@ -6,6 +6,7 @@
 // the flattened name stays only as a fallback.
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
+import { posix } from "node:path";
 
 const canonical = new Map<string, string>();
 const labels = new Map<string, string>();
@@ -94,7 +95,9 @@ function repoDepth(root: string, segments: string[]): number | undefined {
 }
 
 function label(cwd: string, home: string): string {
-  const abs = realCase(cwd, home);
+  // Resolve dot segments even if the recorded directory no longer exists.
+  const path = /(?:^|\/)\.{1,2}(?:\/|$)/.test(cwd) ? posix.normalize(cwd) : cwd;
+  const abs = realCase(path, home);
   const { rest, inHome } = stripHome(abs, home);
   // Checked after the home test, because a home that itself sits under a temp
   // root — a container, a test fixture — still holds real projects.

@@ -153,6 +153,8 @@ original ID to avoid counting those transcripts as new usage.
 Projects are named from the working directory each session recorded, so every
 agent agrees on one name for one directory:
 
+- The path's `.` and `..` segments are resolved before naming the project,
+  including for directories that no longer exist.
 - A path stops at the checkout that contains it, found by looking for the `.git`
   — `Projects/spendwatch/src` is `spendwatch`, while `Projects/oss/paseo-baseline`
   keeps both segments. Where the directory is gone, a two-deep `owner/repo` is
