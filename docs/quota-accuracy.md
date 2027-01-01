@@ -456,9 +456,9 @@ no provider pacing and no coordinator lease:
   the card omits the figures instead of showing zero.
 - **Farm line**: how busy the shared farm is right now, e.g. `Farm: 3/8 busy ·
   1 waiting · 33 tok/s · up to 6`. The collector reads
-  `GET http://dgx.edihasaj.com:4000/v1/capacity` once per run with a
-  `Bearer` token from `~/.local/state/dgx-qwen/token`, waiting at most 5
-  seconds; the token is never logged, printed or stored. `running_requests`,
+  `GET <SPENDWATCH_FARM_CAPACITY_URL>` once per run with a `Bearer` token from
+  `~/.local/state/dgx-qwen/token`, waiting at most 5 seconds in total; the token
+  is never logged, printed or stored. `running_requests`,
   `waiting_requests` and the speed keys are omitted (never zero) when the
   router has not measured them. `max_concurrent_requests` is the farm total
   across both Sparks, so when several machines' snapshots merge the card keeps
@@ -470,6 +470,27 @@ no provider pacing and no coordinator lease:
   from `sources.qwen.reserve_slots` in `routed status --json`. Any farm
   failure — no token file, network error, non-200, bad JSON, missing routed —
   only omits the farm line; the rest of the card is unaffected.
+
+  **Setting.** The URL is never built into the code. Each collector machine
+  names it with `SPENDWATCH_FARM_CAPACITY_URL`, read from the environment first,
+  then from the `SPENDWATCH_FARM_CAPACITY_URL=` line of
+  `~/.config/spendwatch/source.env` (the same file as `SPENDWATCH_SOURCE_LABEL`).
+  Without it the farm line is skipped, and the run writes one stderr line,
+  `qwen capacity farm skipped: … is not set`; the rest of the card is unchanged.
+
+  **Which addresses get the token.** The token is sent only when:
+
+  - the URL is `https` (TLS checks the certificate against the host name), or
+  - the URL is `http` and every address the name resolves to is loopback
+    (`127.0.0.0/8`, `::1`) or Tailscale (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`).
+
+  The name is resolved once. For plain http every answer must pass the check.
+  The request then goes to a checked address with the URL's own `Host` header, so
+  a later DNS answer cannot move it. For https the certificate check, against the
+  name in the URL, is what protects the token. A refused address sends no request.
+  A redirect is not followed: it is refused after the one request that received
+  it. A refusal writes one stderr line, `qwen capacity farm refused: …`, which
+  never holds the token or the address.
 
 The card reads its own machine, so it is only as current as the last time a
 scheduler ran the command on that machine. A failure goes to stderr and stdout

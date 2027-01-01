@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- Send the farm router's bearer token only over https, or over plain http to a loopback or Tailscale address, and only
+  to the URL named by `SPENDWATCH_FARM_CAPACITY_URL`. The address was built into the code before. Each collector machine
+  that shows the Local Qwen card now needs that setting, or the Farm line is skipped with a stderr line. See
+  `docs/quota-accuracy.md`.
 - Refuse an imported report that has text where a figure belongs, and escape every figure on the spend pages.
 - Accept push subscriptions only for the browsers' own push services (Google, Mozilla, Apple, Microsoft), and stop
   retrying a notification after 60 failed attempts.
