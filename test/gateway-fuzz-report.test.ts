@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { newCodexCtx, parseCodexLine, settleRouted } from "../src/codex";
 import { GatewayIndex } from "../src/gateway";
 import { copilotRow, iso, onlySeed, rng, routedLine, seedCount } from "./fuzz-world";
-import { tempDir } from "./tmp";
+import { removeTempDir, tempDir } from "./tmp";
 
 // The same promise as the watch fuzz, for one read (`report`): the ledger is loaded once, then the rollouts are read
 // line by line while the clock runs and the gateway keeps appending rows. Every one of six routed calls must be billed
@@ -64,7 +64,7 @@ function read(seed: number, mode: "records" | "counts" | "mixed", ambiguous: boo
     return { codex, ledger: ledgerBilled };
   } finally {
     setSystemTime();
-    rmSync(state, { recursive: true, force: true });
+    removeTempDir(state);
   }
 }
 

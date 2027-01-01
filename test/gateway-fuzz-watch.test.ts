@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Aggregator } from "../src/aggregate";
 import { build, pollWatched, reportsFrom, watchPeriod, type BuildOptions, type Built } from "../src/build";
 import { rollingDays } from "../src/periods";
 import { discover } from "../src/sources";
 import { copilotRow, iso, onlySeed, rng, routedLine, seedCount } from "./fuzz-world";
-import { tempDir } from "./tmp";
+import { removeTempDir, tempDir } from "./tmp";
 
 // The ledger's one promise, shaken by seeded random worlds: however the gateway's rows and the rollouts' lines
 // interleave across `watch` ticks, every routed call is billed exactly once (here: in Codex when no row bills it, in
@@ -89,7 +89,7 @@ function world(seed: number, mode: Mode, agents?: Set<string>, size: Size = USUA
     return { codex: calls_("codex"), copilot: calls_("copilot"), freshCodex: freshCalls("codex"), freshCopilot: freshCalls("copilot"), log };
   } finally {
     setSystemTime();
-    rmSync(root, { recursive: true, force: true });
+    removeTempDir(root);
   }
 }
 

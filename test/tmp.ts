@@ -7,10 +7,16 @@ import { join } from "node:path";
 
 const made = new Set<string>();
 
+/** Removes one directory `tempDir` made, then drops its registration. Unregistered or already-removed paths are left alone. */
+export function removeTempDir(dir: string): void {
+  if (!made.has(dir)) return;
+  rmSync(dir, { recursive: true, force: true });
+  made.delete(dir);
+}
+
 /** Removes every directory `tempDir` made so far. */
 export function removeTempDirs(): void {
-  for (const dir of made) rmSync(dir, { recursive: true, force: true });
-  made.clear();
+  for (const dir of [...made]) removeTempDir(dir);
 }
 
 /** A new empty directory under the system temp directory, named `prefix` plus a random suffix. */

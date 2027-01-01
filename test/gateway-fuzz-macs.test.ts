@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import type { Report } from "../src/aggregate";
 import { build, pollWatched, reportsByPeriod, reportsFrom, watchPeriod, type BuildOptions, type Built } from "../src/build";
 import { settleAcrossMacs, settledAmong } from "../src/gateway-settle";
@@ -8,6 +8,7 @@ import { primaryPeriod } from "../src/report-window";
 import { discover } from "../src/sources";
 import { allowed, generate, makeMac, TICK, writeTick, type Mac, type Options, type World } from "./fuzz-macs-world";
 import { onlySeed, seedCount } from "./fuzz-world";
+import { removeTempDir } from "./tmp";
 
 // The promise of the gateway ledger, shaken across whole Macs: however the calls, their ledger rows and their rollout
 // lines interleave over time, a routed call is billed exactly once, by `watch` and by a report, on one Mac or on two
@@ -103,7 +104,7 @@ function run(seed: number, o: Options): { failures: string[]; world: string } {
     return { failures, world: failures.length ? trace(macs, world) : "" };
   } finally {
     setSystemTime();
-    for (const mac of macs.values()) rmSync(mac.root, { recursive: true, force: true });
+    for (const mac of macs.values()) removeTempDir(mac.root);
   }
 }
 
