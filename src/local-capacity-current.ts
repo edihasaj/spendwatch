@@ -15,6 +15,9 @@ import { build, reportsFrom } from "./build";
 import type { LocalQwenFarm } from "./limits";
 import { CURRENT_LOCAL_MODEL, isLocalQwenModel } from "./local-qwen-model";
 import { rollingDays } from "./periods";
+import { collectorSetting } from "./collector-settings";
+import { fetchFarmCapacity } from "./farm-capacity";
+import { quotaFailureLine } from "./job-log";
 
 export type LocalProvider = "qwen";
 export const LOCAL_PROVIDERS: readonly LocalProvider[] = ["qwen"];
@@ -33,9 +36,9 @@ export interface LocalCapacityDeps {
   qwenConfig?: string;
   /**
    * The farm router's `/v1/capacity` body, already parsed from JSON, or
-   * undefined on any failure (no token file, network error, non-200, bad
-   * JSON). Injected so tests need no network, and a failure only omits the
-   * farm figures.
+   * undefined on any failure (no setting, no token file, network error,
+   * non-200, bad JSON, a refused address). Injected so tests need no network,
+   * and a failure only omits the farm figures.
    */
   farmCapacity?: () => Promise<unknown>;
   /**
@@ -53,8 +56,11 @@ const MONTH_DAYS = 30;
 /** How old the 30-day totals may be. The 1-day window is always read fresh. */
 export const MONTH_TTL_MS = 30 * 60_000;
 const COMMAND_TIMEOUT_MS = 15_000;
-/** The farm router publishes its global live capacity here. */
-const FARM_CAPACITY_URL = "http://dgx.edihasaj.com:4000/v1/capacity";
+/**
+ * The farm router's live capacity URL is the per-machine setting `SPENDWATCH_FARM_CAPACITY_URL`
+ * (environment, else ~/.config/spendwatch/source.env). It is never hard-coded; see docs/quota-accuracy.md.
+ */
+export const FARM_CAPACITY_SETTING = "SPENDWATCH_FARM_CAPACITY_URL";
 /** Bearer token for the farm router, per machine. Never logged, printed or stored. */
 const FARM_TOKEN_FILE = ".local/state/dgx-qwen/token";
 /** The farm line is a bonus on the card, so the card never waits past this. */
@@ -122,11 +128,21 @@ function fileCache(path: string): NonNullable<LocalCapacityDeps["cache"]> {
   };
 }
 
-export function defaultLocalCapacityDeps(): LocalCapacityDeps {
-  const home = homedir();
-  const run: LocalCapacityDeps["run"] = async (command, args, env) => {
+export interface DefaultLocalCapacityOptions {
+  env?: NodeJS.ProcessEnv;
+  home?: string;
+  /** Receives one stderr line when the farm line is skipped or refused. Defaults to stderr. */
+  note?: (line: string) => void;
+}
+
+export function defaultLocalCapacityDeps(options: DefaultLocalCapacityOptions = {}): LocalCapacityDeps {
+  const env = options.env ?? process.env;
+  const home = options.home ?? homedir();
+  const writeNote = options.note ?? ((line: string) => process.stderr.write(`${line}\n`));
+  const farmNote = (reason: string, message: string) => writeNote(quotaFailureLine("qwen", { reason, message }));
+  const run: LocalCapacityDeps["run"] = async (command, args, extra) => {
     const child = Bun.spawn([command, ...args], {
-      stdin: "ignore", stdout: "pipe", stderr: "ignore", env: { ...process.env, ...env },
+      stdin: "ignore", stdout: "pipe", stderr: "ignore", env: { ...process.env, ...extra },
     });
     const timer = setTimeout(() => child.kill(), COMMAND_TIMEOUT_MS);
     try {
@@ -144,21 +160,23 @@ export function defaultLocalCapacityDeps(): LocalCapacityDeps {
     run,
     which: (name) => Bun.which(name),
     exists: existsSync,
-    qwenConfig: process.env.SPENDWATCH_QWEN_CONFIG,
+    qwenConfig: env.SPENDWATCH_QWEN_CONFIG,
     cache: fileCache(join(home, ".local/state/spendwatch/local-capacity.json")),
     farmCapacity: async () => {
+      // No setting means no farm line, said once per run on stderr; the card itself is unaffected.
+      const url = collectorSetting(FARM_CAPACITY_SETTING, { env, home });
+      if (!url) {
+        farmNote("farm skipped", `${FARM_CAPACITY_SETTING} is not set in the environment or in ~/.config/spendwatch/source.env; the Farm line is omitted.`);
+        return undefined;
+      }
       // The token stays inside this closure: it is never logged, printed or written anywhere.
       let token: string;
       try { token = readFileSync(join(home, FARM_TOKEN_FILE), "utf8").trim(); } catch { return undefined; }
       if (!token) return undefined;
-      try {
-        const response = await fetch(FARM_CAPACITY_URL, {
-          headers: { Authorization: `Bearer ${token}` },
-          signal: AbortSignal.timeout(FARM_TIMEOUT_MS),
-        });
-        if (!response.ok) return undefined;
-        return await response.json();
-      } catch { return undefined; }
+      const result = await fetchFarmCapacity(url, token, FARM_TIMEOUT_MS);
+      if (result.kind === "reading") return result.body;
+      if (result.kind === "refused") farmNote("farm refused", result.reason);
+      return undefined;
     },
     farmReserve: async () => {
       // A nice-to-have note: a missing, slow or broken `routed` leaves the farm reading untouched.
