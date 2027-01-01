@@ -1,6 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { realpathSync } from "node:fs";
 import { Aggregator } from "../src/aggregate";
@@ -25,6 +24,12 @@ describe("project naming", () => {
     expect(projectFromCwd("/Users/developer/Projects/tg/payroll-backend", HOME)).toBe("tg/payroll-backend");
     expect(projectFromCwd("/Users/developer/Projects/tg-payroll-backend", HOME)).toBe("tg-payroll-backend");
     expect(projectFromCwd("/Users/developer/Projects/dayshape/dayshape", HOME)).toBe("dayshape/dayshape");
+  });
+
+  test("resolves dot segments before applying project naming rules", () => {
+    expect(projectFromCwd(`${HOME}/./Projects/oss/./sample`, HOME)).toBe("oss/sample");
+    expect(projectFromCwd(`${HOME}/Projects/unused/../sample`, HOME)).toBe("sample");
+    expect(projectFromCwd("/tmp/../Volumes/offline/sample", HOME)).toBe("/Volumes/offline/sample");
   });
 
   test("collapses worktrees to the directory that holds them", () => {
@@ -129,26 +134,30 @@ describe("project naming", () => {
 });
 
 describe("project attribution from transcripts", () => {
-  test("a Claude session is credited to its recorded cwd, not the folder name", () => {
-    const home = homedir();
-    const cwd = `${home}/Projects/tg/payroll-backend`;
+  test("Claude sessions with equivalent recorded paths share a project row", () => {
     const aggregator = new Aggregator();
     // sources.ts can only offer the flattened directory name, which cannot tell
     // "tg/payroll-backend" from "tg-payroll-backend"; the cwd in the transcript can.
-    const fold = aggregator.stream("session.jsonl", "tg-payroll-backend", "claude", "default");
-    const line = JSON.stringify({
-      type: "assistant", requestId: "req1", sessionId: "s1", cwd,
-      timestamp: new Date().toISOString(),
-      message: {
-        model: "claude-opus-4-8",
-        usage: { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
-        content: [{ type: "text", text: "ok" }],
-      },
-    });
-    for (const event of parseLine(line)) fold(event);
+    const sessions = [
+      ["s1", `${HOME}/Projects/tg/payroll-backend`],
+      ["s2", `${HOME}/Projects/other/../tg/./payroll-backend`],
+    ];
+    for (const [sessionId, cwd] of sessions) {
+      const fold = aggregator.stream(`${sessionId}.jsonl`, "tg-payroll-backend", "claude", "default");
+      const line = JSON.stringify({
+        type: "assistant", requestId: sessionId, sessionId, cwd,
+        timestamp: new Date().toISOString(),
+        message: {
+          model: "claude-opus-4-8",
+          usage: { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+          content: [{ type: "text", text: "ok" }],
+        },
+      });
+      for (const event of parseLine(line)) fold(event);
+    }
 
     expect(aggregator.report().projects).toEqual([
-      { project: "tg/payroll-backend", tokens: 110, cost: expect.any(Number) },
+      { project: "tg/payroll-backend", tokens: 220, cost: expect.any(Number) },
     ]);
   });
 });
