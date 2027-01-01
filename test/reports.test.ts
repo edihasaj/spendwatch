@@ -52,6 +52,25 @@ describe("portable reports", () => {
     expect(loaded.projects[0].tokens).toBe(0);
   });
 
+  test("refuses a report with text where a figure belongs", () => {
+    const path = join(tempDir("spendwatch-reports-"), "text.json");
+    const tool = { name: "Bash", calls: 1, argTok: 1, resultTok: 1, ctxCost: 1, resultCalls: 1, errCalls: 0, exit127: 0 };
+    for (const tools of [[{ ...tool, calls: "<b>1</b>" }], [{ ...tool, samples: [{ detail: "ls", count: "<b>1</b>", resultTok: 1 }] }]]) {
+      writeFileSync(path, JSON.stringify({ ...report(), tools }));
+      expect(() => loadReports([path])).toThrow("invalid spendwatch report");
+    }
+  });
+
+  test("escapes a figure that an older archive stored as text", () => {
+    const text = "<b>9</b>" as unknown as number;
+    const html = renderHtml([{
+      ...report(),
+      tools: [{ name: "Bash", calls: text, argTok: text, resultTok: 1, ctxCost: 1, resultCalls: 1, errCalls: 0, exit127: 0, samples: [{ detail: "ls", count: text, resultTok: text }] }],
+    }], { generatedAt: 1, days: 1 });
+    expect(html).toContain("&lt;b&gt;9&lt;/b&gt;");
+    expect(html).not.toContain("<b>9</b>");
+  });
+
   test("labels reports without mutating exported input", () => {
     const input = [report()];
     const output = labelReports(input, "macbook");

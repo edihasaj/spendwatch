@@ -11,7 +11,7 @@ import {
   type MonitorFailureDecision,
 } from "../src/monitor-failure-policy";
 import { ManagedDatabaseError, ManagedWriterDeferredError } from "../src/managed/libpq";
-import { createCapacityMonitor } from "../src/push-server";
+import { createCapacityMonitor, isPushService } from "../src/push-server";
 import { PushStore, ReconnectingPushStore } from "../src/push-store";
 import { reportOperationalError } from "../src/telemetry";
 import { tempDir } from "./tmp";
@@ -552,4 +552,15 @@ describe("capacity monitor telemetry fields", () => {
     expect(JSON.stringify(body)).not.toContain("private.db");
     expect(JSON.stringify(body)).not.toContain("ops");
   });
+});
+
+test("only the browsers' own push services are called", () => {
+  for (const endpoint of [
+    "https://fcm.googleapis.com/fcm/send/abc", "https://updates.push.services.mozilla.com/wpush/v2/abc",
+    "https://web.push.apple.com/abc", "https://wns2-par02p.notify.windows.com/w/?token=abc",
+  ]) expect(isPushService(endpoint)).toBe(true);
+  for (const endpoint of [
+    "https://example.com/hook", "http://fcm.googleapis.com/a", "https://fcm.googleapis.com.example.com/a",
+    "https://fcm.googleapis.com@example.com/a", "https://fcm.googleapis.com:8443/a", "https://evilpush.apple.com.example/a", "nonsense",
+  ]) expect(isPushService(endpoint)).toBe(false);
 });

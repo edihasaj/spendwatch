@@ -46,6 +46,24 @@ describe("background push state", () => {
     store.close();
   });
 
+  test("gives up on an address that keeps failing", () => {
+    const store = new PushStore(join(tempDir("spendwatch-push-"), "push.db"));
+    store.upsertSubscription({ endpoint: "https://fcm.googleapis.com/a", keys: { p256dh: "k", auth: "a" } }, undefined, 1);
+    const account: CodexLimitAccount = {
+      provider: "codex", email: "work@example.com", plan: "Pro", devices: ["studio"],
+      weekly: { usedPercent: 50, windowMinutes: 10080, resetsAt: "2026-08-17T00:00:00Z" },
+    };
+    store.observe([account], 2);
+    account.weekly!.usedPercent = 72;
+    store.observe([account], 3);
+    const delivery = store.pendingDeliveries()[0]!;
+    for (let attempt = 1; attempt < 60; attempt++) store.markFailed(delivery.eventId, delivery.endpoint, "down", false, 4);
+    expect(store.pendingDeliveries()).toHaveLength(1);
+    store.markFailed(delivery.eventId, delivery.endpoint, "down", false, 5);
+    expect(store.pendingDeliveries()).toHaveLength(0);
+    store.close();
+  });
+
   test("adds delivery verification state to an existing subscription table", () => {
     const dir = tempDir("spendwatch-push-migration-");
     const path = join(dir, "push.db");

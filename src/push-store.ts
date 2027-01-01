@@ -4,6 +4,9 @@ import type { CodexLimitAccount } from "./limits";
 import { ManagedDatabaseError, ManagedWriterDeferredError } from "./managed/libpq";
 import { ManagedPostgresDatabase } from "./managed/postgres-db";
 
+/** About an hour of retries: long enough for an outage, short enough not to knock on a dead address for ever. */
+const MAX_ATTEMPTS = 60;
+
 const PUSH_SCHEMA = `
 CREATE TABLE IF NOT EXISTS push_config (
   key TEXT PRIMARY KEY,
@@ -322,9 +325,9 @@ export class PushStore {
 
   markFailed(eventId: number, endpoint: string, error: string, gone: boolean, nowMs: number): void {
     this.db.query(`
-      UPDATE push_deliveries SET status=?, attempts=attempts+1,
+      UPDATE push_deliveries SET status=CASE WHEN attempts+1>=? THEN ? ELSE ? END, attempts=attempts+1,
         last_attempt_at_ms=?, last_error=? WHERE event_id=? AND endpoint=?
-    `).run(gone ? "gone" : "pending", nowMs, error.slice(0, 300), eventId, endpoint);
+    `).run(MAX_ATTEMPTS, gone ? "gone" : "failed", gone ? "gone" : "pending", nowMs, error.slice(0, 300), eventId, endpoint);
     if (gone) this.disableSubscription(endpoint, nowMs);
   }
 }
