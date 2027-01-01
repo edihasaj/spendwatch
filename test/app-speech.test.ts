@@ -9,19 +9,20 @@ import { discover } from "../src/sources";
 import { tempDir } from "./tmp";
 
 const ROOT = join(import.meta.dir, "..");
-const TS = new Date(Date.now() - 3_600_000).toISOString();
-const MONTH = TS.slice(0, 7);
+// The ledger timestamp selects the rate. Use mid-month UTC so every local calendar agrees.
+const DECEMBER = "2026-12-20T12:00:00.000Z";
 const id = (n: number) => `f47ac10b-58cc-4372-a567-${n.toString().padStart(12, "0")}-8c00200c9a66`;
 
 /** Threadvoice's ledger (OpenAI TTS, ElevenLabs, Google Cloud STT) and the Wieldr server's (Gemini, OpenAI STT), with one malformed, one failed and one duplicated line. */
-function world(): { config: string } {
+function world(ts = DECEMBER): { config: string } {
+  const month = ts.slice(0, 7);
   const dir = tempDir("spendwatch-app-speech-");
   const tv = join(dir, "threadvoice");
   const wd = join(dir, "wieldr");
   mkdirSync(tv);
   mkdirSync(wd);
-  const line = (o: Record<string, unknown>) => JSON.stringify({ usage_version: "speech-usage.v1", ts: TS, ok: true, ...o });
-  writeFileSync(join(tv, `speech-usage-${MONTH}.jsonl`), [
+  const line = (o: Record<string, unknown>) => JSON.stringify({ usage_version: "speech-usage.v1", ts, ok: true, ...o });
+  writeFileSync(join(tv, `speech-usage-${month}.jsonl`), [
     line({ id: id(1), app: "threadvoice", client: "mac", provider: "openai", model: "gpt-4o-mini-tts", operation: "tts", voice: "alloy", characters: 88, audio_seconds: 5.71 }),
     line({ id: id(2), app: "threadvoice", client: "mac", provider: "elevenlabs", model: "eleven_multilingual_v2", operation: "tts", characters: 10_000, provider_usage: { character_cost: 11 } }),
     line({ id: id(3), app: "threadvoice", client: "mac", provider: "google-cloud", model: "google-speech-v2", operation: "stt", provider_usage: { totalBilledDuration_seconds: 120 } }),
@@ -29,7 +30,7 @@ function world(): { config: string } {
     line({ app: "threadvoice", provider: "openai", model: "tts-1", operation: "tts", characters: 10 }), // no id: malformed
     line({ id: id(4), app: "threadvoice", provider: "openai", model: "tts-1", operation: "tts", characters: 500, ok: false, status: 500 }), // failed: no cost, no call
   ].join("\n") + "\n");
-  writeFileSync(join(wd, `speech-usage-${MONTH}.jsonl`), [
+  writeFileSync(join(wd, `speech-usage-${month}.jsonl`), [
     line({ id: id(5), app: "wieldr", client: "server", provider: "gemini", model: "gemini-3.8-flash-tts", operation: "tts", voice: "Kore", characters: 88, audio_seconds: 5.71, provider_usage: { total_tokens: 164, total_input_tokens: 21, input_tokens_by_modality_TEXT: 21, total_output_tokens: 143, output_tokens_by_modality_AUDIO: 143, total_cached_tokens: 0, total_thought_tokens: 30 } }),
     line({ id: id(6), app: "wieldr", client: "server", provider: "openai", model: "gpt-4o-transcribe", operation: "stt", provider_usage: { input_tokens: 1500, output_tokens: 200, total_tokens: 1700, input_token_details_audio_tokens: 1000, input_token_details_text_tokens: 500 } }),
     line({ id: id(7), app: "wieldr", client: "server", provider: "gemini", model: "gemini-transcribe-live-1", operation: "stt", provider_usage: { promptTokenCount: 500, candidatesTokenCount: 50 } }), // unpriced
@@ -52,10 +53,11 @@ function withConfig<T>(config: string, run: () => T): T {
 const APPS = new Set(["threadvoice", "wieldr"]);
 
 // threadvoice: 0.0014407 (tts estimate) + 0.8 (ElevenLabs) + 0.032 (Cloud STT) = 0.8334407
-// wieldr: 0.0012975 (Gemini TTS) + 0.00925 (gpt-4o-transcribe) + unpriced = 0.0105475
+// Wieldr includes 0.00925 for transcription plus TTS at the rate on the ledger date.
 // wieldr tokens: (21+143) + (1500+200) + (500+50) = 2414
 const TV_COST = 0.8334407;
-const WD_COST = 0.0105475;
+const WD_DECEMBER_COST = 0.00925 + 0.0012975;
+const WD_JANUARY_COST = 0.00925 + 0.002595;
 const WD_TOKENS = 2414;
 
 describe("app speech sources", () => {
@@ -64,7 +66,7 @@ describe("app speech sources", () => {
     withConfig(config, () => {
       const statuses = discover({ sinceMs: 0 }).filter((s) => APPS.has(s.id));
       expect(statuses.map((s) => [s.id, s.present, s.files.length])).toEqual([["threadvoice", true, 3], ["wieldr", true, 3]]);
-      for (const [status, calls, cost, tokens] of [[statuses[0], 3, TV_COST, 0], [statuses[1], 3, WD_COST, WD_TOKENS]] as const) {
+      for (const [status, calls, cost, tokens] of [[statuses[0], 3, TV_COST, 0], [statuses[1], 3, WD_DECEMBER_COST, WD_TOKENS]] as const) {
         const agg = new Aggregator(); const reader = new IncrementalReader(agg);
         for (let round = 0; round < 3; round++) {
           const found = discover({ sinceMs: 0 }).find((s) => s.id === status.id)!;
@@ -148,21 +150,26 @@ describe("app speech sources", () => {
     }
   });
 
-  test("report --json lists each as its own source with the ledger lines as its totals", () => {
-    const { config } = world();
-    const out = Bun.spawnSync(["bun", join(ROOT, "src", "cli.ts"), "report", "--days", "7", "--json"], {
-      cwd: ROOT, env: { ...process.env, SPENDWATCH_CONFIG: config },
+  for (const [ts, expectedCost] of [
+    [DECEMBER, WD_DECEMBER_COST],
+    ["2027-01-12T12:00:00.000Z", WD_JANUARY_COST],
+  ] as const) {
+    test(`report --json lists each app with the ledger totals for ${ts.slice(0, 7)}`, () => {
+      const { config } = world(ts);
+      const out = Bun.spawnSync(["bun", join(ROOT, "src", "cli.ts"), "report", "--month", ts.slice(0, 7), "--json"], {
+        cwd: ROOT, env: { ...process.env, SPENDWATCH_CONFIG: config },
+      });
+      expect(out.exitCode).toBe(0);
+      const rows = JSON.parse(out.stdout.toString()) as Array<{ source: string; apiCalls: number; sessions: number; totalTokens: number; totalCost: number; projects: Array<{ project: string }> }>;
+      const ours = rows.filter((r) => APPS.has(r.source));
+      expect(ours.map((r) => [r.source, r.apiCalls, r.sessions, r.totalTokens])).toEqual([
+        ["threadvoice", 3, 1, 0], ["wieldr", 3, 1, WD_TOKENS],
+      ]);
+      expect(ours[0].totalCost).toBeCloseTo(TV_COST, 10);
+      expect(ours[1].totalCost).toBeCloseTo(expectedCost, 10);
+      expect(ours.map((r) => r.projects.map((p) => p.project))).toEqual([["threadvoice"], ["wieldr"]]);
     });
-    expect(out.exitCode).toBe(0);
-    const rows = JSON.parse(out.stdout.toString()) as Array<{ source: string; apiCalls: number; sessions: number; totalTokens: number; totalCost: number; projects: Array<{ project: string }> }>;
-    const ours = rows.filter((r) => APPS.has(r.source));
-    expect(ours.map((r) => [r.source, r.apiCalls, r.sessions, r.totalTokens])).toEqual([
-      ["threadvoice", 3, 1, 0], ["wieldr", 3, 1, WD_TOKENS],
-    ]);
-    expect(ours[0].totalCost).toBeCloseTo(TV_COST, 10);
-    expect(ours[1].totalCost).toBeCloseTo(WD_COST, 10);
-    expect(ours.map((r) => r.projects.map((p) => p.project))).toEqual([["threadvoice"], ["wieldr"]]);
-  });
+  }
 
   test("are labelled for people and get their own HTML tab, with unpriced models shown as unavailable", () => {
     expect(sourceLabel("studio:wieldr")).toBe("studio · Wieldr");
