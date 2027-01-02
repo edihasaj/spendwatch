@@ -420,7 +420,7 @@ spendwatch antigravity-login --profile secondary [--expect edi@joinfella.com] [-
 5. If the browser cannot reach agy's `http://localhost` listener, paste the
    whole callback URL into the terminal. The line is delivered only when it is a
    loopback `http` URL on the port and path agy named, carries that sign-in's
-   `state`, and carries a `code` or an `error`. Any other line is ignored and
+   `state`, and carries a nonblank `code` or `error`. Any other line is ignored and
    never echoed.
 6. It reads the new token back from the disposable home, checks that its account
    is the expected one, and writes it to the profile's file through a 0600

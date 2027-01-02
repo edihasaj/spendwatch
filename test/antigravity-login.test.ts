@@ -129,7 +129,7 @@ describe("antigravity login: the happy path", () => {
 
 describe("antigravity login: pasted callbacks", () => {
   test("delivers the one callback of this sign-in and rejects every other line without echoing it", async () => {
-    const good = `http://localhost:${REDIRECT_PORT}/auth/callback?code=CODE-SYNTHETIC-0001&state=${SIGN_IN_STATE}`;
+    const good = `http://localhost:${REDIRECT_PORT}/auth/callback?code=%20CODE-SYNTHETIC-0001%C2%A0&state=${SIGN_IN_STATE}`;
     const bad = [
       `https://localhost:${REDIRECT_PORT}/auth/callback?code=BAD-1&state=${SIGN_IN_STATE}`,
       `http://evil.example:${REDIRECT_PORT}/auth/callback?code=BAD-2&state=${SIGN_IN_STATE}`,
@@ -137,6 +137,8 @@ describe("antigravity login: pasted callbacks", () => {
       `http://localhost:${REDIRECT_PORT}/auth/callback?code=BAD-4&state=other-state`,
       `http://localhost:${REDIRECT_PORT}/elsewhere?code=BAD-5&state=${SIGN_IN_STATE}`,
       `http://user:pass@localhost:${REDIRECT_PORT}/auth/callback?code=BAD-6&state=${SIGN_IN_STATE}`,
+      `http://localhost:${REDIRECT_PORT}/auth/callback?code=&state=${SIGN_IN_STATE}`,
+      `http://localhost:${REDIRECT_PORT}/auth/callback?error=%C2%A0&state=${SIGN_IN_STATE}`,
     ];
     async function* lines() {
       for (const line of bad) yield line;
