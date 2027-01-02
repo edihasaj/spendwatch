@@ -102,8 +102,8 @@ export function signInStartFrom(url: string): SignInStart | undefined {
 
 /**
  * Whether a pasted line is the callback of this sign-in: a loopback `http` URL on the port and path agy named, carrying
- * the sign-in's own `state` when it had one, and an authorization `code` or an `error`. Anything else is refused, so the
- * line is never sent to a host this flow did not start.
+ * the sign-in's own `state` when it had one, and a nonblank authorization `code` or `error`. Anything else is refused,
+ * so the line is never sent to a host this flow did not start.
  */
 export function isSignInCallback(candidate: string, redirect: SignInRedirect): boolean {
   let url: URL;
@@ -115,7 +115,9 @@ export function isSignInCallback(candidate: string, redirect: SignInRedirect): b
   if (url.protocol !== "http:" || !LOOPBACK_HOSTS.has(url.hostname)) return false;
   if (url.username || url.password) return false;
   if (Number(url.port || 80) !== redirect.port || url.pathname !== redirect.path) return false;
-  if (!url.searchParams.has("code") && !url.searchParams.has("error")) return false;
+  const code = url.searchParams.get("code")?.trim();
+  const error = url.searchParams.get("error")?.trim();
+  if (!code && !error) return false;
   return redirect.state === undefined || url.searchParams.get("state") === redirect.state;
 }
 
